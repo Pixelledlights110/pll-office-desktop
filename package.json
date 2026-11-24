@@ -1,0 +1,44 @@
+{
+  "name": "pll-office-desktop",
+  "productName": "PLL Office",
+  "version": "1.0.0",
+  "private": true,
+  "description": "PLL Office for Windows: the live PLL Office in its own window, with WhatsApp inside, silent label printing, tray and notifications.",
+  "author": "Pixel LED Lights <support@pixelledlights.com>",
+  "homepage": "https://pixelledlights.com",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "dist": "electron-builder --win --x64",
+    "release": "electron-builder --win --x64 --publish always"
+  },
+  "dependencies": {
+    "electron-updater": "^6.8.11"
+  },
+  "devDependencies": {
+    "electron": "^45.4.1",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.pixelledlights.office",
+    "productName": "PLL Office",
+    "copyright": "Pixel LED Lights",
+    "files": ["main.js", "preload.js", "pages/**", "build/icon.png", "build/tray.png"],
+    "directories": { "output": "dist", "buildResources": "build" },
+    "win": {
+      "target": [{ "target": "nsis", "arch": ["x64"] }],
+      "icon": "build/icon.ico",
+      "artifactName": "PLL-Office-Setup-${version}.${ext}"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "runAfterFinish": true,
+      "createDesktopShortcut": "always",
+      "createStartMenuShortcut": true,
+      "shortcutName": "PLL Office",
+      "deleteAppDataOnUninstall": false
+    },
+    "publish": [{ "provider": "github", "owner": "Pixelledlights110", "repo": "pll-office-desktop", "releaseType": "release" }]
+  }
+}

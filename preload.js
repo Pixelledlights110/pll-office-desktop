@@ -1,0 +1,36 @@
+// What the PLL Office page can ask the desktop app to do. The main process checks that the caller is PLL Office.
+const { contextBridge, ipcRenderer } = require('electron');
+
+const info = ipcRenderer.sendSync('info');
+const inv = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
+const on = (ch, fn) => { const h = (_e, ...a) => fn(...a); ipcRenderer.on(ch, h); return () => ipcRenderer.removeListener(ch, h); };
+
+contextBridge.exposeInMainWorld('pllDesktop', {
+  version: info.version, platform: info.platform, packaged: info.packaged,
+  getConfig: () => inv('cfg-get'),
+  setConfig: p => inv('cfg-set', p),
+  printers: () => inv('printers'),
+  print: kind => inv('print', kind),               // 'label' | 'a4'
+  printTest: kind => inv('print-test', kind),
+  notify: o => inv('notify', o),                    // { title, body, page }
+  badge: (n, png) => inv('badge', n, png),
+  flash: () => inv('flash'),
+  updateNow: () => inv('update-now'),
+  retry: () => inv('retry'),
+  onGo: fn => on('go', fn),                         // (page, waId)
+  onUpdate: fn => on('update', fn),
+  wa: {
+    list: () => inv('wa-list'),
+    add: name => inv('wa-add', name),
+    rename: (id, name) => inv('wa-rename', id, name),
+    remove: id => inv('wa-remove', id),
+    show: (id, rect) => inv('wa-show', id, rect),
+    bounds: rect => inv('wa-bounds', rect),
+    hide: () => inv('wa-hide'),
+    reload: id => inv('wa-reload', id),
+    openChat: (phone, text) => inv('wa-open-chat', phone, text),
+    onUnread: fn => on('wa-unread', fn),
+  },
+  // Bluetooth chooser window only
+  bt: { ready: () => ipcRenderer.send('bt-ready'), pick: id => ipcRenderer.send('bt-pick', id), onDevices: fn => on('bt-devices', fn) },
+});

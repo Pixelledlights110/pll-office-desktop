@@ -1,0 +1,304 @@
+// PLL Office for Windows.
+// One window shows the live PLL Office (same sign-in, same screens, always the latest version from the server).
+// The desktop app adds what a browser cannot do well:
+//   - WhatsApp Web inside the app, one or more numbers, each with its own sign-in (kept between starts)
+//   - silent printing: 4x6 labels and A4 pages go straight to the printer picked in Settings → This computer
+//   - Bluetooth sticker printer chooser (remembers the last printer)
+//   - tray icon, start with Windows, Windows notifications, taskbar badge and flash
+//   - automatic updates of the desktop app itself
+const { app, BrowserWindow, WebContentsView, ipcMain, Tray, Menu, nativeImage, shell, Notification, session, nativeTheme, screen } = require('electron');
+const path = require('path');
+const fs = require('fs');
+
+const DEFAULT_URL = 'https://pll-office-test.pixelledlights.workers.dev/';
+const ICON = path.join(__dirname, 'build', 'icon.png');
+const TRAY_ICON = path.join(__dirname, 'build', 'tray.png');
+const WA_URL = 'https://web.whatsapp.com/';
+
+// ---------- speed ----------
+app.commandLine.appendSwitch('disable-renderer-backgrounding');      // timers and chat reminders keep running in the tray
+app.commandLine.appendSwitch('enable-gpu-rasterization');
+app.commandLine.appendSwitch('enable-zero-copy');
+app.setAppUserModelId('com.pixelledlights.office');                   // Windows notifications show "PLL Office"
+
+if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
+
+// ---------- settings of this computer (userData/config.json) ----------
+const CFG_FILE = () => path.join(app.getPath('userData'), 'config.json');
+const DEFAULTS = { url: DEFAULT_URL, printers: { label: '', a4: '' }, closeToTray: true, zoom: 1, bounds: null, maximized: true, wa: [{ id: 'wa1', name: 'WhatsApp' }], btLast: '', trayTipShown: false };
+let cfg = { ...DEFAULTS };
+function loadCfg() { try { cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(CFG_FILE(), 'utf8')) }; } catch { cfg = { ...DEFAULTS }; } }
+let saveT = null;
+function saveCfg() { clearTimeout(saveT); saveT = setTimeout(() => { try { fs.writeFileSync(CFG_FILE(), JSON.stringify(cfg, null, 2)); } catch {} }, 300); }
+const argUrl = (process.argv.find(a => a.startsWith('--url=')) || '').slice(6);
+const appUrl = () => argUrl || cfg.url || DEFAULT_URL;
+const appOrigin = () => { try { return new URL(appUrl()).origin; } catch { return new URL(DEFAULT_URL).origin; } };
+const isApp = u => { try { return new URL(u).origin === appOrigin(); } catch { return false; } };
+// Sign-in pages of Google, Zoho etc. refuse embedded apps: they open in the normal browser (the connection is saved on the server).
+const isWa = u => /^https:\/\/(web\.)?whatsapp\.com\//.test(u) || /^https:\/\/wa\.me\//.test(u) || /^https:\/\/api\.whatsapp\.com\//.test(u);
+
+let win = null, tray = null, quitting = false, offline = false;
+
+// ---------- main window ----------
+function createWindow() {
+  const wa = screen.getPrimaryDisplay().workArea;
+  const b = cfg.bounds && cfg.bounds.width > 400 ? cfg.bounds : { width: Math.min(1440, wa.width), height: Math.min(900, wa.height) };
+  win = new BrowserWindow({
+    ...b, minWidth: 1000, minHeight: 620, show: false, title: 'PLL Office', icon: ICON,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b1220' : '#f5f7fb', autoHideMenuBar: true,
+    webPreferences: {
+      preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true, nodeIntegration: false,
+      spellcheck: false, backgroundThrottling: false, v8CacheOptions: 'bypassHeatCheck',
+    },
+  });
+  win.setMenu(null);
+  if (cfg.maximized) win.maximize();
+  win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
+  const wc = win.webContents;
+  wc.setZoomFactor(cfg.zoom || 1);
+  wc.loadURL(appUrl());
+
+  // links: PLL Office pages stay here, WhatsApp opens inside, everything else in the normal browser
+  wc.setWindowOpenHandler(({ url }) => {
+    if (isWa(url)) { openWaFromLink(url); return { action: 'deny' }; }
+    if (isApp(url)) return { action: 'allow', overrideBrowserWindowOptions: { autoHideMenuBar: true, icon: ICON, webPreferences: { sandbox: true, contextIsolation: true } } };
+    if (/^https?:|^mailto:|^tel:/.test(url)) shell.openExternal(url);
+    return { action: 'deny' };
+  });
+  wc.on('will-navigate', (e, url) => {
+    if (isApp(url) || url.startsWith('file:')) return;
+    e.preventDefault();
+    if (isWa(url)) openWaFromLink(url); else shell.openExternal(url);
+  });
+  // no internet / server down: friendly page that retries by itself
+  wc.on('did-fail-load', (_e, code, _d, url, isMain) => {
+    if (!isMain || code === -3 || !isApp(url)) return;
+    offline = true;
+    wc.loadFile(path.join(__dirname, 'pages', 'offline.html'), { query: { u: appUrl() } });
+  });
+  wc.on('did-finish-load', () => { if (isApp(wc.getURL())) offline = false; layoutWa(); });
+
+  // keys: F5 / Ctrl+R reload, Ctrl + / - / 0 zoom, Ctrl+Shift+I tools, F11 full screen
+  wc.on('before-input-event', (e, i) => {
+    if (i.type !== 'keyDown') return;
+    const k = i.key.toLowerCase(), ctrl = i.control || i.meta;
+    if (k === 'f5' || (ctrl && k === 'r')) { e.preventDefault(); wc.reload(); }
+    else if (ctrl && (k === '=' || k === '+')) { e.preventDefault(); setZoom((cfg.zoom || 1) + 0.1); }
+    else if (ctrl && k === '-') { e.preventDefault(); setZoom((cfg.zoom || 1) - 0.1); }
+    else if (ctrl && k === '0') { e.preventDefault(); setZoom(1); }
+    else if (ctrl && i.shift && k === 'i') { e.preventDefault(); wc.toggleDevTools(); }
+    else if (k === 'f11') { e.preventDefault(); win.setFullScreen(!win.isFullScreen()); }
+  });
+
+  // Bluetooth sticker printer: our own small chooser; the last printer is picked by itself when it shows up
+  wc.on('select-bluetooth-device', (e, devices, cb) => { e.preventDefault(); btSelect(devices, cb); });
+
+  const keepBounds = () => { if (!win.isMaximized() && !win.isMinimized() && !win.isFullScreen()) cfg.bounds = win.getBounds(); cfg.maximized = win.isMaximized(); saveCfg(); };
+  win.on('resize', () => { keepBounds(); layoutWa(); });
+  win.on('move', keepBounds);
+  win.on('maximize', () => { keepBounds(); layoutWa(); });
+  win.on('unmaximize', () => { keepBounds(); layoutWa(); });
+  win.on('focus', () => win.flashFrame(false));
+  win.on('close', e => {
+    if (quitting || !cfg.closeToTray) return;
+    e.preventDefault(); win.hide();
+    if (!cfg.trayTipShown) { cfg.trayTipShown = true; saveCfg(); notify({ title: 'PLL Office is still running', body: 'Messages and reminders keep coming. Right-click the tray icon and choose Quit to close it fully.' }); }
+  });
+}
+function showWin() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
+function setZoom(z) { cfg.zoom = Math.min(2, Math.max(0.6, Math.round(z * 10) / 10)); win.webContents.setZoomFactor(cfg.zoom); saveCfg(); layoutWa(); }
+const send = (ch, ...a) => { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); };
+
+// ---------- WhatsApp inside (one view per number, each with its own saved sign-in) ----------
+const WA = new Map();            // id -> { view, unread }
+let waShown = null, waRect = null;
+const chromeUA = () => session.defaultSession.getUserAgent().replace(/\s(Electron|pll-office-desktop|PLL Office)\/\S+/gi, '');
+function waView(id) {
+  if (WA.has(id)) return WA.get(id).view;
+  const ses = session.fromPartition('persist:wa-' + id);
+  ses.setUserAgent(chromeUA());
+  ses.setPermissionRequestHandler((_wc, perm, ok) => ok(['notifications', 'media', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen'].includes(perm)));
+  const view = new WebContentsView({ webPreferences: { session: ses, contextIsolation: true, sandbox: true, spellcheck: true, backgroundThrottling: false } });
+  view.setBackgroundColor('#ffffff');
+  const wc = view.webContents;
+  wc.setUserAgent(chromeUA());
+  wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
+  wc.on('will-navigate', (e, url) => { if (!url.startsWith(WA_URL)) { e.preventDefault(); shell.openExternal(url); } });
+  wc.on('page-title-updated', (_e, title) => {
+    const n = Number((title.match(/^\((\d+)\)/) || [])[1] || 0), w = WA.get(id);
+    if (w && w.unread !== n) { const more = n > w.unread; w.unread = n; send('wa-unread', { id, n, total: waTotal() }); if (more && !win.isFocused()) win.flashFrame(true); updateTray(); }
+  });
+  wc.on('did-fail-load', (_e, code, _d, _u, isMain) => { if (isMain && code !== -3) setTimeout(() => !wc.isDestroyed() && wc.loadURL(WA_URL), 15000); });
+  wc.loadURL(WA_URL);
+  WA.set(id, { view, unread: 0 });
+  return view;
+}
+const waTotal = () => [...WA.values()].reduce((s, w) => s + w.unread, 0);
+function layoutWa() {
+  if (!win || !waShown || !waRect || offline) return;
+  const z = win.webContents.getZoomFactor(), v = waView(waShown);
+  v.setBounds({ x: Math.round(waRect.x * z), y: Math.round(waRect.y * z), width: Math.max(0, Math.round(waRect.width * z)), height: Math.max(0, Math.round(waRect.height * z)) });
+}
+function waShow(id, rect) {
+  if (!cfg.wa.some(a => a.id === id)) return;
+  if (waShown && waShown !== id) waHide();
+  waRect = rect; waShown = id;
+  const v = waView(id);
+  if (!win.contentView.children.includes(v)) win.contentView.addChildView(v);
+  layoutWa();
+}
+function waHide() { if (!waShown) return; const w = WA.get(waShown); if (w && win.contentView.children.includes(w.view)) win.contentView.removeChildView(w.view); waShown = null; }
+function openWaFromLink(url) {
+  // wa.me/91XXXXXXXXXX?text=... → open that chat in the first number (or the number shown now)
+  let target = WA_URL;
+  try {
+    const u = new URL(url), phone = (u.hostname === 'wa.me' ? u.pathname.slice(1) : u.searchParams.get('phone') || '').replace(/\D/g, ''), text = u.searchParams.get('text') || '';
+    if (phone) target = `${WA_URL}send?phone=${phone}${text ? '&text=' + encodeURIComponent(text) : ''}`;
+  } catch {}
+  const id = waShown || cfg.wa[0]?.id; if (!id) return;
+  waView(id).webContents.loadURL(target);
+  showWin(); send('go', 'whatsapp', id);
+}
+function waStartAll() { for (const a of cfg.wa) waView(a.id); }   // in the background: notifications and unread counts work on every page
+
+// ---------- Bluetooth chooser ----------
+let bt = null;   // { cb, win, devices }
+function btSelect(devices, cb) {
+  const last = devices.find(d => cfg.btLast && d.deviceName === cfg.btLast);
+  if (last) { cb(last.deviceId); bt?.win?.close(); bt = null; return; }
+  if (!bt) {
+    bt = { cb, devices };
+    bt.win = new BrowserWindow({ parent: win, modal: true, width: 420, height: 460, resizable: false, minimizable: false, maximizable: false, title: 'Choose the sticker printer', icon: ICON, autoHideMenuBar: true,
+      backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b1220' : '#ffffff', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true } });
+    bt.win.setMenu(null);
+    bt.win.loadFile(path.join(__dirname, 'pages', 'bluetooth.html'));
+    bt.win.on('closed', () => { if (bt) { bt.cb(''); bt = null; } });
+  }
+  bt.cb = cb; bt.devices = devices;
+  bt.win.webContents.send('bt-devices', devices.map(d => ({ id: d.deviceId, name: d.deviceName || 'Unknown device' })));
+}
+ipcMain.on('bt-pick', (e, id) => {
+  if (!bt || e.sender !== bt.win.webContents) return;
+  const d = bt.devices.find(x => x.deviceId === id); if (d?.deviceName) { cfg.btLast = d.deviceName; saveCfg(); }
+  const b = bt; bt = null; b.cb(id || ''); b.win.close();
+});
+ipcMain.on('bt-ready', e => { if (bt && e.sender === bt.win.webContents) e.sender.send('bt-devices', bt.devices.map(d => ({ id: d.deviceId, name: d.deviceName || 'Unknown device' }))); });
+
+// ---------- notifications, badge, tray ----------
+function notify({ title, body, page }) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title: String(title || 'PLL Office').slice(0, 120), body: String(body || '').slice(0, 240), icon: ICON, silent: false });
+  n.on('click', () => { showWin(); if (page) send('go', page); });
+  n.show();
+}
+function updateTray() {
+  if (!tray) return;
+  const wa = waTotal();
+  tray.setToolTip('PLL Office' + (badgeN ? ` · ${badgeN} waiting` : '') + (wa ? ` · WhatsApp ${wa}` : ''));
+}
+let badgeN = 0;
+function setBadge(n, png) {
+  badgeN = n;
+  if (win && process.platform === 'win32') win.setOverlayIcon(n && png ? nativeImage.createFromDataURL(png) : null, n ? `${n} waiting` : '');
+  updateTray();
+}
+function trayMenu() {
+  const login = app.getLoginItemSettings();
+  return Menu.buildFromTemplate([
+    { label: 'Open PLL Office', click: showWin },
+    { label: 'WhatsApp', click: () => { showWin(); send('go', 'whatsapp'); } },
+    { type: 'separator' },
+    { label: 'Start with Windows', type: 'checkbox', checked: login.openAtLogin, click: m => app.setLoginItemSettings({ openAtLogin: m.checked, args: ['--hidden'] }) },
+    { label: 'Check for updates', click: () => checkUpdates(true) },
+    { type: 'separator' },
+    { label: 'Quit', click: () => { quitting = true; app.quit(); } },
+  ]);
+}
+function createTray() {
+  tray = new Tray(nativeImage.createFromPath(TRAY_ICON));
+  tray.setToolTip('PLL Office');
+  tray.on('click', showWin);
+  tray.on('right-click', () => tray.popUpContextMenu(trayMenu()));
+}
+
+// ---------- updates of the desktop app ----------
+let updater = null, updateReady = false;
+function checkUpdates(manual) {
+  if (!app.isPackaged) { if (manual) notify({ title: 'Updates', body: 'Updates work in the installed app only.' }); return; }
+  try {
+    if (!updater) {
+      updater = require('electron-updater').autoUpdater;
+      updater.autoDownload = true; updater.autoInstallOnAppQuit = true;
+      updater.on('update-downloaded', i => { updateReady = true; notify({ title: `PLL Office ${i.version} is ready`, body: 'It installs the next time PLL Office is closed from the tray, or click here and choose Restart in Settings → This computer.', page: 'settings' }); send('update', { ready: true, version: i.version }); });
+      updater.on('update-not-available', () => { if (manual) notify({ title: 'PLL Office is up to date', body: `Version ${app.getVersion()}` }); });
+      updater.on('error', e => { if (manual) notify({ title: 'Update check failed', body: String(e?.message || e).slice(0, 160) }); });
+    }
+    updater.checkForUpdates().catch(() => {});
+  } catch {}
+}
+
+// ---------- bridge for the PLL Office page (only our own pages may call it) ----------
+const ok = e => { try { const u = e.senderFrame?.url || e.sender.getURL(); return isApp(u) || u.startsWith('file:'); } catch { return false; } };
+const handle = (ch, fn) => ipcMain.handle(ch, (e, ...a) => (ok(e) ? fn(e, ...a) : null));
+ipcMain.on('info', e => { e.returnValue = { version: app.getVersion(), platform: process.platform, packaged: app.isPackaged }; });
+handle('cfg-get', () => ({ url: appUrl(), defaultUrl: DEFAULT_URL, printers: cfg.printers, closeToTray: cfg.closeToTray, startWithWindows: app.getLoginItemSettings().openAtLogin, zoom: cfg.zoom, btLast: cfg.btLast, version: app.getVersion(), updateReady }));
+handle('cfg-set', (_e, p = {}) => {
+  if (p.printers && typeof p.printers === 'object') cfg.printers = { label: String(p.printers.label || ''), a4: String(p.printers.a4 || '') };
+  if ('closeToTray' in p) cfg.closeToTray = !!p.closeToTray;
+  if ('startWithWindows' in p) app.setLoginItemSettings({ openAtLogin: !!p.startWithWindows, args: ['--hidden'] });
+  if ('btLast' in p) cfg.btLast = String(p.btLast || '');
+  if ('url' in p) { const u = String(p.url || '').trim(); if (/^https:\/\/[^/\s]+\/?$/.test(u)) { cfg.url = u.endsWith('/') ? u : u + '/'; saveCfg(); setTimeout(() => win.loadURL(appUrl()), 200); } else return { error: 'Use the full address, e.g. https://office.pixelledlights.com' }; }
+  saveCfg(); return { ok: true };
+});
+handle('printers', async e => (await e.sender.getPrintersAsync()).map(p => ({ name: p.name, display: p.displayName || p.name, isDefault: !!p.isDefault })));
+// kind: 'label' (4x6) or 'a4'. A printer picked in Settings → This computer prints without a dialog.
+handle('print', (e, kind) => new Promise(res => {
+  const name = (cfg.printers || {})[kind] || '';
+  const opts = { silent: !!name, printBackground: true, deviceName: name || undefined, margins: { marginType: kind === 'label' ? 'none' : 'default' } };
+  if (kind === 'label') opts.pageSize = { width: 101600, height: 152400 };       // 4 x 6 inch in microns
+  e.sender.print(opts, (done, why) => res({ ok: done, error: done ? '' : why || '' }));
+}));
+handle('print-test', (e, kind) => new Promise(res => {
+  const name = (cfg.printers || {})[kind]; if (!name) return res({ ok: false, error: 'Pick a printer first' });
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true } });
+  const html = kind === 'label'
+    ? '<html><body style="margin:0;font:700 28px Arial;display:flex;align-items:center;justify-content:center;height:6in;width:4in;border:2px solid #000;box-sizing:border-box">Pixel LED Lights<br>Test label 4 x 6</body></html>'
+    : '<html><body style="font:16px Arial;padding:40px"><h2>Pixel LED Lights</h2><p>Test page from PLL Office.</p></body></html>';
+  w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).then(() => w.webContents.print({ silent: true, deviceName: name, printBackground: true, ...(kind === 'label' ? { pageSize: { width: 101600, height: 152400 }, margins: { marginType: 'none' } } : {}) }, (d, why) => { w.destroy(); res({ ok: d, error: d ? '' : why || '' }); }));
+}));
+handle('notify', (_e, o = {}) => notify(o));
+handle('badge', (_e, n, png) => setBadge(Number(n) || 0, typeof png === 'string' && png.startsWith('data:image/png') ? png : ''));
+handle('flash', () => { if (win && !win.isFocused()) win.flashFrame(true); });
+handle('update-now', () => { if (updateReady && updater) { quitting = true; updater.quitAndInstall(); } else checkUpdates(true); });
+// WhatsApp numbers
+handle('wa-list', () => cfg.wa.map(a => ({ ...a, unread: WA.get(a.id)?.unread || 0 })));
+handle('wa-add', (_e, name) => { const id = 'wa' + Date.now().toString(36); cfg.wa.push({ id, name: String(name || 'WhatsApp').slice(0, 40) }); saveCfg(); waView(id); return id; });
+handle('wa-rename', (_e, id, name) => { const a = cfg.wa.find(x => x.id === id); if (a) { a.name = String(name || a.name).slice(0, 40); saveCfg(); } });
+handle('wa-remove', async (_e, id) => {
+  const w = WA.get(id);
+  if (w) { if (waShown === id) waHide(); w.view.webContents.close(); WA.delete(id); }
+  cfg.wa = cfg.wa.filter(a => a.id !== id); saveCfg();
+  await session.fromPartition('persist:wa-' + id).clearStorageData().catch(() => {});   // signs that number out of this computer
+  send('wa-unread', { id, n: 0, total: waTotal() }); updateTray();
+});
+handle('wa-show', (_e, id, rect) => waShow(id, rect));
+handle('wa-bounds', (_e, rect) => { waRect = rect; layoutWa(); });
+handle('wa-hide', () => waHide());
+handle('wa-reload', (_e, id) => WA.get(id)?.view.webContents.reload());
+handle('wa-open-chat', (_e, phone, text) => openWaFromLink(`https://wa.me/${String(phone || '').replace(/\D/g, '')}${text ? '?text=' + encodeURIComponent(text) : ''}`));
+handle('retry', () => win.loadURL(appUrl()));
+
+// ---------- start ----------
+app.on('second-instance', showWin);
+app.on('before-quit', () => { quitting = true; });
+app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
+app.whenReady().then(() => {
+  loadCfg();
+  nativeTheme.themeSource = 'system';
+  session.defaultSession.setPermissionRequestHandler((wc, perm, okFn) => okFn(isApp(wc.getURL()) && ['notifications', 'media', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'bluetooth'].includes(perm)));
+  createWindow();
+  createTray();
+  setTimeout(waStartAll, 4000);                 // after PLL Office is on screen
+  setTimeout(() => checkUpdates(false), 15000);
+  setInterval(() => checkUpdates(false), 4 * 3600e3);
+});

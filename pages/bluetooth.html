@@ -1,0 +1,27 @@
+<!doctype html><html lang="en"><head><meta charset="utf-8"><title>Choose the sticker printer</title>
+<style>
+:root{color-scheme:light dark;--bg:#fff;--fg:#0f172a;--mut:#64748b;--line:#e2e8f0;--hov:#f1f5f9;--brand:#2563eb}
+@media (prefers-color-scheme:dark){:root{--bg:#0b1220;--fg:#e2e8f0;--mut:#94a3b8;--line:#1e293b;--hov:#111a2e}}
+body{margin:0;font:14px "Segoe UI",system-ui,sans-serif;background:var(--bg);color:var(--fg);display:flex;flex-direction:column;height:100vh}
+h1{font-size:16px;margin:18px 18px 4px}p{margin:0 18px 12px;color:var(--mut);font-size:13px}
+#l{flex:1;overflow:auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
+button.d{display:block;width:100%;text-align:left;padding:12px 18px;border:0;border-bottom:1px solid var(--line);background:none;color:inherit;font:inherit;cursor:pointer}
+button.d:hover,button.d:focus{background:var(--hov);outline:none}button.d small{display:block;color:var(--mut);font-size:12px}
+.f{display:flex;justify-content:space-between;align-items:center;padding:12px 18px}.s{color:var(--mut);font-size:12.5px}
+.c{border:1px solid var(--line);background:none;color:inherit;border-radius:8px;padding:8px 16px;font:inherit;cursor:pointer}
+</style></head><body>
+<h1>Choose the sticker printer</h1><p>Switch the printer on and keep it near this computer. PLL Office remembers your choice.</p>
+<div id="l"></div>
+<div class="f"><span class="s" id="s">Searching…</span><button class="c" id="x">Cancel</button></div>
+<script>
+const B = window.pllDesktop.bt, l = document.getElementById('l');
+const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
+B.onDevices(list => {
+  document.getElementById('s').textContent = list.length ? `${list.length} found, still searching…` : 'Searching…';
+  l.innerHTML = list.map(d => `<button class="d" data-id="${esc(d.id)}">${esc(d.name)}<small>${esc(d.id)}</small></button>`).join('');
+});
+l.addEventListener('click', e => { const b = e.target.closest('button.d'); if (b) B.pick(b.dataset.id); });
+document.getElementById('x').onclick = () => B.pick('');
+addEventListener('keydown', e => { if (e.key === 'Escape') B.pick(''); });
+B.ready();
+</script></body></html>
