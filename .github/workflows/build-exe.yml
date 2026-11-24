@@ -1,0 +1,27 @@
+# Builds PLL-Office-Setup-<version>.exe on GitHub (Windows) and publishes it as a GitHub Release.
+# The installed apps check that Release and update themselves.
+# Run: Actions → Build PLL Office EXE → Run workflow (or push a tag like v1.0.1).
+name: Build PLL Office EXE
+on:
+  workflow_dispatch:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - run: npx electron-builder --win --x64 --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PLL-Office-Setup
+          path: dist/*.exe
