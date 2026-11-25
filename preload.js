@@ -12,6 +12,9 @@ contextBridge.exposeInMainWorld('pllDesktop', {
   printers: () => inv('printers'),
   print: kind => inv('print', kind),               // 'label' | 'a4'
   printTest: kind => inv('print-test', kind),
+  bill: (html, name, o) => inv('bill', html, name, o),   // saves an A5 PDF in the bills folder, then prints (A5 printer, else A4)
+  openBills: file => inv('open-bills', file),
+  pickBillsFolder: () => inv('pick-bills-folder'),
   notify: o => inv('notify', o),                    // { title, body, page }
   badge: (n, png) => inv('badge', n, png),
   flash: () => inv('flash'),

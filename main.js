@@ -26,7 +26,7 @@ if (!app.requestSingleInstanceLock()) { app.quit(); process.exit(0); }
 
 // ---------- settings of this computer (userData/config.json) ----------
 const CFG_FILE = () => path.join(app.getPath('userData'), 'config.json');
-const DEFAULTS = { url: DEFAULT_URL, printers: { label: '', a4: '' }, closeToTray: true, zoom: 1, bounds: null, maximized: true, wa: [{ id: 'wa1', name: 'WhatsApp' }], btLast: '', trayTipShown: false };
+const DEFAULTS = { url: DEFAULT_URL, printers: { label: '', a4: '', a5: '' }, billDir: '', closeToTray: true, zoom: 1, bounds: null, maximized: true, wa: [{ id: 'wa1', name: 'WhatsApp' }], btLast: '', trayTipShown: false };
 let cfg = { ...DEFAULTS };
 function loadCfg() { try { cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(CFG_FILE(), 'utf8')) }; } catch { cfg = { ...DEFAULTS }; } }
 let saveT = null;
@@ -267,9 +267,9 @@ function checkUpdates(manual) {
 const ok = e => { try { const u = e.senderFrame?.url || e.sender.getURL(); return isApp(u) || u.startsWith('file:'); } catch { return false; } };
 const handle = (ch, fn) => ipcMain.handle(ch, (e, ...a) => (ok(e) ? fn(e, ...a) : null));
 ipcMain.on('info', e => { e.returnValue = { version: app.getVersion(), platform: process.platform, packaged: app.isPackaged }; });
-handle('cfg-get', () => ({ url: appUrl(), defaultUrl: DEFAULT_URL, printers: cfg.printers, closeToTray: cfg.closeToTray, startWithWindows: app.getLoginItemSettings().openAtLogin, zoom: cfg.zoom, btLast: cfg.btLast, version: app.getVersion(), updateReady }));
+handle('cfg-get', () => ({ url: appUrl(), defaultUrl: DEFAULT_URL, printers: cfg.printers, closeToTray: cfg.closeToTray, startWithWindows: app.getLoginItemSettings().openAtLogin, zoom: cfg.zoom, btLast: cfg.btLast, billDir: billDir(), version: app.getVersion(), updateReady }));
 handle('cfg-set', (_e, p = {}) => {
-  if (p.printers && typeof p.printers === 'object') cfg.printers = { label: String(p.printers.label || ''), a4: String(p.printers.a4 || '') };
+  if (p.printers && typeof p.printers === 'object') cfg.printers = { label: String(p.printers.label || ''), a4: String(p.printers.a4 || ''), a5: String(p.printers.a5 || '') };
   if ('closeToTray' in p) cfg.closeToTray = !!p.closeToTray;
   if ('startWithWindows' in p) app.setLoginItemSettings({ openAtLogin: !!p.startWithWindows, args: ['--hidden'] });
   if ('btLast' in p) cfg.btLast = String(p.btLast || '');
@@ -292,6 +292,25 @@ handle('print-test', (e, kind) => new Promise(res => {
     : '<html><body style="font:16px Arial;padding:40px"><h2>Pixel LED Lights</h2><p>Test page from PLL Office.</p></body></html>';
   w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(html)).then(() => w.webContents.print({ silent: true, deviceName: name, printBackground: true, ...(kind === 'label' ? { pageSize: { width: 101600, height: 152400 }, margins: { marginType: 'none' } } : {}) }, (d, why) => { w.destroy(); res({ ok: d, error: d ? '' : why || '' }); }));
 }));
+// ---------- bills: every bill is saved as an A5 PDF in a folder (by month), then printed ----------
+const billDir = () => cfg.billDir || path.join(app.getPath('documents'), 'PLL Bills');
+handle('bill', (_e, html, name, o = {}) => new Promise(res => {
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+  const safe = String(name || 'bill').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 80);
+  w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(String(html || ''))).then(async () => {
+    let file = '';
+    try {
+      const pdf = await w.webContents.printToPDF({ pageSize: 'A5', printBackground: true, margins: { marginType: 'none' } });
+      const dir = path.join(billDir(), new Date().toISOString().slice(0, 7));
+      fs.mkdirSync(dir, { recursive: true }); file = path.join(dir, safe + '.pdf'); fs.writeFileSync(file, pdf);
+    } catch (err) { file = ''; }
+    if (o.print === false) { w.destroy(); return res({ ok: true, file }); }
+    const name = (cfg.printers || {}).a5 || (cfg.printers || {}).a4 || '';
+    w.webContents.print({ silent: !!name, deviceName: name || undefined, printBackground: true, pageSize: 'A5', margins: { marginType: 'none' } }, (d, why) => { w.destroy(); res({ ok: d, file, error: d ? '' : why || '' }); });
+  });
+}));
+handle('open-bills', (_e, file) => shell.openPath(file && String(file).startsWith(billDir()) ? file : billDir()));
+handle('pick-bills-folder', async () => { const r = await require('electron').dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: billDir() }); if (!r.canceled && r.filePaths[0]) { cfg.billDir = r.filePaths[0]; saveCfg(); } return billDir(); });
 handle('notify', (_e, o = {}) => notify(o));
 handle('badge', (_e, n, png) => setBadge(Number(n) || 0, typeof png === 'string' && png.startsWith('data:image/png') ? png : ''));
 handle('flash', () => { if (win && !win.isFocused()) win.flashFrame(true); });
