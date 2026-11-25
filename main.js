@@ -10,7 +10,8 @@ const { app, BrowserWindow, WebContentsView, ipcMain, Tray, Menu, nativeImage, s
 const path = require('path');
 const fs = require('fs');
 
-const DEFAULT_URL = 'https://pll-office-test.pixelledlights.workers.dev/';
+const DEFAULT_URL = 'https://office.pixelledlights.net/';
+const OLD_URL = 'https://pll-office-test.pixelledlights.workers.dev/';
 const ICON = path.join(__dirname, 'build', 'icon.png');
 const TRAY_ICON = path.join(__dirname, 'build', 'tray.png');
 const WA_URL = 'https://web.whatsapp.com/';
@@ -31,13 +32,31 @@ function loadCfg() { try { cfg = { ...DEFAULTS, ...JSON.parse(fs.readFileSync(CF
 let saveT = null;
 function saveCfg() { clearTimeout(saveT); saveT = setTimeout(() => { try { fs.writeFileSync(CFG_FILE(), JSON.stringify(cfg, null, 2)); } catch {} }, 300); }
 const argUrl = (process.argv.find(a => a.startsWith('--url=')) || '').slice(6);
-const appUrl = () => argUrl || cfg.url || DEFAULT_URL;
+const appUrl = () => argUrl || (cfg.url && cfg.url !== OLD_URL ? cfg.url : DEFAULT_URL);   // the old test address moves to the office domain
 const appOrigin = () => { try { return new URL(appUrl()).origin; } catch { return new URL(DEFAULT_URL).origin; } };
 const isApp = u => { try { return new URL(u).origin === appOrigin(); } catch { return false; } };
 // Sign-in pages of Google, Zoho etc. refuse embedded apps: they open in the normal browser (the connection is saved on the server).
 const isWa = u => /^https:\/\/(web\.)?whatsapp\.com\//.test(u) || /^https:\/\/wa\.me\//.test(u) || /^https:\/\/api\.whatsapp\.com\//.test(u);
 
 let win = null, tray = null, quitting = false, offline = false;
+
+// ---------- keyboard shortcuts + right-click copy/paste ----------
+// A hidden Edit menu gives Ctrl+C / V / X / Z / Y / A to every page and to WhatsApp. Right-click shows the same.
+Menu.setApplicationMenu(Menu.buildFromTemplate([{ label: 'Edit', submenu: [
+  { role: 'undo' }, { role: 'redo' }, { type: 'separator' }, { role: 'cut' }, { role: 'copy' }, { role: 'paste' }, { role: 'pasteAndMatchStyle' }, { role: 'selectAll' } ] },
+  { label: 'View', submenu: [{ role: 'reload' }, { role: 'zoomIn' }, { role: 'zoomIn', accelerator: 'CmdOrCtrl+=', visible: false }, { role: 'zoomOut' }, { role: 'resetZoom' }, { role: 'togglefullscreen' }] }]));
+function editMenu(wc) {
+  wc.on('context-menu', (_e, p) => {
+    const t = [];
+    if (p.misspelledWord) { p.dictionarySuggestions.slice(0, 4).forEach(w => t.push({ label: w, click: () => wc.replaceMisspelling(w) })); if (t.length) t.push({ type: 'separator' }); }
+    if (p.isEditable) t.push({ role: 'undo', enabled: p.editFlags.canUndo }, { role: 'redo', enabled: p.editFlags.canRedo }, { type: 'separator' }, { role: 'cut', enabled: p.editFlags.canCut });
+    if (p.isEditable || p.selectionText) t.push({ role: 'copy', enabled: p.editFlags.canCopy });
+    if (p.isEditable) t.push({ role: 'paste', enabled: p.editFlags.canPaste }, { role: 'selectAll' });
+    if (p.linkURL) t.push({ type: 'separator' }, { label: 'Copy link', click: () => require('electron').clipboard.writeText(p.linkURL) });
+    if (p.mediaType === 'image' && p.srcURL) t.push({ label: 'Copy image', click: () => wc.copyImageAt(p.x, p.y) });
+    if (t.length) Menu.buildFromTemplate(t).popup();
+  });
+}
 
 // ---------- main window ----------
 function createWindow() {
@@ -51,7 +70,8 @@ function createWindow() {
       spellcheck: false, backgroundThrottling: false, v8CacheOptions: 'bypassHeatCheck',
     },
   });
-  win.setMenu(null);
+  win.setMenuBarVisibility(false);   // the menu stays (hidden) so Ctrl+C, V, X, Z, Y and A work everywhere
+  editMenu(win.webContents);
   if (cfg.maximized) win.maximize();
   win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
   const wc = win.webContents;
@@ -112,16 +132,22 @@ const send = (ch, ...a) => { if (win && !win.isDestroyed()) win.webContents.send
 // ---------- WhatsApp inside (one view per number, each with its own saved sign-in) ----------
 const WA = new Map();            // id -> { view, unread }
 let waShown = null, waRect = null;
-const chromeUA = () => session.defaultSession.getUserAgent().replace(/\s(Electron|pll-office-desktop|PLL Office)\/\S+/gi, '');
+// WhatsApp asks to "update Chrome" when the version looks old. Look like the current Chrome:
+// Chrome ships a new major every 4 weeks (131 came out on 12 Nov 2024).
+const chromeMajor = () => Math.max(Number((process.versions.chrome || '0').split('.')[0]), 131 + Math.floor((Date.now() - Date.UTC(2024, 10, 12)) / (28 * 864e5)) - 1);
+const chromeUA = () => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor()}.0.0.0 Safari/537.36`;
+const chHints = h => { const v = chromeMajor(); h['sec-ch-ua'] = `"Chromium";v="${v}", "Google Chrome";v="${v}", "Not_A Brand";v="24"`; h['sec-ch-ua-mobile'] = '?0'; h['sec-ch-ua-platform'] = '"Windows"'; return h; };
 function waView(id) {
   if (WA.has(id)) return WA.get(id).view;
   const ses = session.fromPartition('persist:wa-' + id);
   ses.setUserAgent(chromeUA());
+  ses.webRequest.onBeforeSendHeaders((d, cb) => { const h = d.requestHeaders; for (const k of Object.keys(h)) if (/^sec-ch-ua/i.test(k)) delete h[k]; cb({ requestHeaders: chHints(h) }); });
   ses.setPermissionRequestHandler((_wc, perm, ok) => ok(['notifications', 'media', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen'].includes(perm)));
   const view = new WebContentsView({ webPreferences: { session: ses, contextIsolation: true, sandbox: true, spellcheck: true, backgroundThrottling: false } });
   view.setBackgroundColor('#ffffff');
   const wc = view.webContents;
   wc.setUserAgent(chromeUA());
+  editMenu(wc);
   wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   wc.on('will-navigate', (e, url) => { if (!url.startsWith(WA_URL)) { e.preventDefault(); shell.openExternal(url); } });
   wc.on('page-title-updated', (_e, title) => {
