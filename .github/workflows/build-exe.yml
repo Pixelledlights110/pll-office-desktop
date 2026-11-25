@@ -16,6 +16,8 @@ jobs:
           node-version: 22
           cache: npm
       - run: npm ci
+      - name: Copy the PLL Office screens into the app
+        run: node scripts/fetch-ui.js
       - run: npx electron-builder --win --x64 --publish never
       - name: Publish the release
         shell: bash

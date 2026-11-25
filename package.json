@@ -1,7 +1,7 @@
 {
   "name": "pll-office-desktop",
   "productName": "PLL Office",
-  "version": "1.0.3",
+  "version": "1.1.0",
   "private": true,
   "description": "PLL Office for Windows: the live PLL Office in its own window, with WhatsApp inside, silent label printing, tray and notifications.",
   "author": "Pixel LED Lights <support@pixelledlights.com>",
@@ -23,7 +23,7 @@
     "appId": "com.pixelledlights.office",
     "productName": "PLL Office",
     "copyright": "Pixel LED Lights",
-    "files": ["main.js", "preload.js", "pages/**", "build/icon.png", "build/tray.png"],
+    "files": ["main.js", "preload.js", "pages/**", "ui/**", "build/icon.png", "build/tray.png"],
     "directories": { "output": "dist", "buildResources": "build" },
     "win": {
       "target": [{ "target": "nsis", "arch": ["x64"] }],

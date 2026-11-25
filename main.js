@@ -1,12 +1,12 @@
 // PLL Office for Windows.
-// One window shows the live PLL Office (same sign-in, same screens, always the latest version from the server).
+// One window shows PLL Office. Its screens are built into the app (ui/); only the data comes from the server.
 // The desktop app adds what a browser cannot do well:
 //   - WhatsApp Web inside the app, one or more numbers, each with its own sign-in (kept between starts)
 //   - silent printing: 4x6 labels and A4 pages go straight to the printer picked in Settings → This computer
 //   - Bluetooth sticker printer chooser (remembers the last printer)
 //   - tray icon, start with Windows, Windows notifications, taskbar badge and flash
 //   - automatic updates of the desktop app itself
-const { app, BrowserWindow, WebContentsView, ipcMain, Tray, Menu, nativeImage, shell, Notification, session, nativeTheme, screen } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, Tray, Menu, nativeImage, shell, Notification, session, nativeTheme, screen, protocol, net } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -39,6 +39,61 @@ const isApp = u => { try { return new URL(u).origin === appOrigin(); } catch { r
 const isWa = u => /^https:\/\/(web\.)?whatsapp\.com\//.test(u) || /^https:\/\/wa\.me\//.test(u) || /^https:\/\/api\.whatsapp\.com\//.test(u);
 
 let win = null, tray = null, quitting = false, offline = false;
+
+// ---------- screens built into the app ----------
+// Every PLL Office screen (page, styles, scripts) is inside the app (ui/), so it opens at once and does not wait
+// for the server. Only the data (bills, stock, chat…) comes from the server. When the server has a newer version,
+// the app downloads the new screens in the background into its own folder and uses them from the next reload;
+// until then it shows the server's screens, so screens and server always match.
+const UI_FILES = { '/': 'index.html', '/index.html': 'index.html', '/app.css': 'app.css', '/app.js': 'app.js', '/m/shipdesk.js': 'm-shipdesk.js', '/m/costing.js': 'm-costing.js' };
+const UI_TYPE = f => (f.endsWith('.html') ? 'text/html' : f.endsWith('.css') ? 'text/css' : 'text/javascript') + '; charset=utf-8';
+const UI = { dir: null, version: '', stale: false, busy: false };
+const verNum = v => String(v || '0').split('.').reduce((a, n) => a * 1000 + (Number(n) || 0), 0);
+const uiRead = d => { try { const v = fs.readFileSync(path.join(d, 'version.txt'), 'utf8').trim(); return v && [...new Set(Object.values(UI_FILES))].every(f => fs.statSync(path.join(d, f)).size > 500) ? v : ''; } catch { return ''; } };
+function uiPick() {
+  const built = path.join(__dirname, 'ui'), got = path.join(app.getPath('userData'), 'ui');
+  const a = uiRead(built), b = uiRead(got);
+  if (!a && !b) { UI.dir = null; UI.version = ''; return; }
+  if (verNum(b) > verNum(a)) { UI.dir = got; UI.version = b; } else { UI.dir = built; UI.version = a; }
+}
+async function uiCheck() {
+  if (UI.busy || (argUrl && !process.env.PLL_UI_FORCE)) return; UI.busy = true; UI.at = Date.now();
+  try {
+    const origin = appOrigin(), get = p => net.fetch(origin + p, { bypassCustomProtocolHandlers: true, cache: 'no-store' });
+    const v = (await (await get('/api/health')).json()).version;
+    if (!v || v === UI.version) { UI.stale = false; return; }
+    uiPick(); if (v === UI.version) { UI.stale = false; return; }
+    UI.stale = true;                                  // screens older (or newer) than the server: use the server's until ours match
+    const tmp = path.join(app.getPath('userData'), 'ui-new'), dst = path.join(app.getPath('userData'), 'ui');
+    fs.rmSync(tmp, { recursive: true, force: true }); fs.mkdirSync(tmp, { recursive: true });
+    for (const [p, f] of Object.entries(UI_FILES)) {
+      if (p === '/index.html') continue;
+      const r = await get(p); if (!r.ok) throw new Error(p);
+      fs.writeFileSync(path.join(tmp, f), Buffer.from(await r.arrayBuffer()));
+    }
+    if ((await (await get('/api/health')).json()).version !== v) return;   // the server changed while downloading: next round
+    fs.writeFileSync(path.join(tmp, 'version.txt'), v);
+    fs.rmSync(dst, { recursive: true, force: true }); fs.renameSync(tmp, dst);
+    if (uiRead(dst) === v) { UI.dir = dst; UI.version = v; UI.stale = false; }
+  } catch { /* no internet: the screens we have are used */ } finally { UI.busy = false; }
+}
+function uiServe() {
+  uiPick();
+  if (argUrl && !process.env.PLL_UI_FORCE) return;      // --url= (testing): always the server's screens
+  const scheme = new URL(appUrl()).protocol.replace(':', '');
+  protocol.handle(scheme, async req => {
+    try {
+      const u = new URL(req.url), f = req.method === 'GET' && u.origin === appOrigin() && UI_FILES[u.pathname];
+      // opening or reloading the app: a quick look (at most 1.2 s) whether the server moved on, so a reload always lands on matching screens
+      if (f === 'index.html' && Date.now() - (UI.at || 0) > 15e3) await Promise.race([uiCheck(), new Promise(r => setTimeout(r, 1200))]);
+      if (f && UI.dir && !UI.stale) {
+        if (f) return new Response(fs.readFileSync(path.join(UI.dir, f)), { headers: { 'Content-Type': UI_TYPE(f), 'Cache-Control': 'no-store', 'X-PLL-UI': 'app ' + UI.version } });
+      }
+    } catch { /* fall through to the server */ }
+    return net.fetch(req, { bypassCustomProtocolHandlers: true });
+  });
+  uiCheck(); setInterval(uiCheck, 3 * 60e3);
+}
 
 // ---------- keyboard shortcuts + right-click copy/paste ----------
 // A hidden Edit menu gives Ctrl+C / V / X / Z / Y / A to every page and to WhatsApp. Right-click shows the same.
@@ -134,19 +189,37 @@ const WA = new Map();            // id -> { view, unread }
 let waShown = null, waRect = null;
 // WhatsApp asks to "update Chrome" when the version looks old. Look like the current Chrome:
 // Chrome ships a new major every 4 weeks (131 came out on 12 Nov 2024).
-const chromeMajor = () => Math.max(Number((process.versions.chrome || '0').split('.')[0]), 131 + Math.floor((Date.now() - Date.UTC(2024, 10, 12)) / (28 * 864e5)) - 1);
-const chromeUA = () => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${chromeMajor()}.0.0.0 Safari/537.36`;
-const chHints = h => { const v = chromeMajor(); h['sec-ch-ua'] = `"Chromium";v="${v}", "Google Chrome";v="${v}", "Not_A Brand";v="24"`; h['sec-ch-ua-mobile'] = '?0'; h['sec-ch-ua-platform'] = '"Windows"'; return h; };
+// Look exactly like the Google Chrome this app is built on: same version in the UA text, in the request headers
+// and in the page (navigator.userAgentData). A half-matching identity is what makes WhatsApp show "update Chrome".
+const CHROME_FULL = process.versions.chrome || '140.0.0.0', CHROME_MAJOR = CHROME_FULL.split('.')[0];
+const chromeUA = () => `Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/${CHROME_MAJOR}.0.0.0 Safari/537.36`;
+const UA_META = {
+  brands: [{ brand: 'Google Chrome', version: CHROME_MAJOR }, { brand: 'Chromium', version: CHROME_MAJOR }, { brand: 'Not_A Brand', version: '24' }],
+  fullVersionList: [{ brand: 'Google Chrome', version: CHROME_FULL }, { brand: 'Chromium', version: CHROME_FULL }, { brand: 'Not_A Brand', version: '24.0.0.0' }],
+  platform: 'Windows', platformVersion: '15.0.0', architecture: 'x86', model: '', mobile: false, bitness: '64', wow64: false,
+};
+function asChrome(wc) {
+  try { if (!wc.debugger.isAttached()) wc.debugger.attach('1.3'); wc.debugger.sendCommand('Emulation.setUserAgentOverride', { userAgent: chromeUA(), acceptLanguage: 'en-IN,en', platform: 'Win32', userAgentMetadata: UA_META }).catch(() => {}); } catch { /* the UA text alone still applies */ }
+}
+// the "update Chrome" page can stay saved by WhatsApp's own offline cache: clear only that cache (the sign-in stays) and load again
+async function waFresh(ses, wc) { try { await ses.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] }); await ses.clearCache(); } catch {} if (!wc.isDestroyed()) wc.loadURL(WA_URL); }
 function waView(id) {
   if (WA.has(id)) return WA.get(id).view;
   const ses = session.fromPartition('persist:wa-' + id);
   ses.setUserAgent(chromeUA());
-  ses.webRequest.onBeforeSendHeaders((d, cb) => { const h = d.requestHeaders; for (const k of Object.keys(h)) if (/^sec-ch-ua/i.test(k)) delete h[k]; cb({ requestHeaders: chHints(h) }); });
   ses.setPermissionRequestHandler((_wc, perm, ok) => ok(['notifications', 'media', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen'].includes(perm)));
   const view = new WebContentsView({ webPreferences: { session: ses, contextIsolation: true, sandbox: true, spellcheck: true, backgroundThrottling: false } });
   view.setBackgroundColor('#ffffff');
   const wc = view.webContents;
   wc.setUserAgent(chromeUA());
+  asChrome(wc);
+  let healed = 0;
+  wc.on('did-finish-load', async () => {
+    try {
+      const old = await wc.executeJavaScript(`!!document.querySelector('a[href*="google.com/chrome"]') && /Chrome \\d+\\+/.test(document.body.innerText)`);
+      if (old && healed++ < 2) waFresh(ses, wc);
+    } catch {}
+  });
   editMenu(wc);
   wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   wc.on('will-navigate', (e, url) => { if (!url.startsWith(WA_URL)) { e.preventDefault(); shell.openExternal(url); } });
@@ -155,7 +228,8 @@ function waView(id) {
     if (w && w.unread !== n) { const more = n > w.unread; w.unread = n; send('wa-unread', { id, n, total: waTotal() }); if (more && !win.isFocused()) win.flashFrame(true); updateTray(); }
   });
   wc.on('did-fail-load', (_e, code, _d, _u, isMain) => { if (isMain && code !== -3) setTimeout(() => !wc.isDestroyed() && wc.loadURL(WA_URL), 15000); });
-  wc.loadURL(WA_URL);
+  // once per number after this update: drop WhatsApp's saved offline page from the older app version
+  if ((cfg.waCacheV || {})[id] !== 2) { cfg.waCacheV = { ...(cfg.waCacheV || {}), [id]: 2 }; saveCfg(); waFresh(ses, wc); } else wc.loadURL(WA_URL);
   WA.set(id, { view, unread: 0 });
   return view;
 }
@@ -353,6 +427,7 @@ app.whenReady().then(() => {
   loadCfg();
   nativeTheme.themeSource = 'system';
   session.defaultSession.setPermissionRequestHandler((wc, perm, okFn) => okFn(isApp(wc.getURL()) && ['notifications', 'media', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'bluetooth'].includes(perm)));
+  uiServe();
   createWindow();
   createTray();
   setTimeout(waStartAll, 4000);                 // after PLL Office is on screen
