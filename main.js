@@ -328,14 +328,14 @@ function createTray() {
 }
 
 // ---------- updates of the desktop app ----------
-let updater = null, updateReady = false;
+let updater = null, updateReady = false, updateVer = '';
 function checkUpdates(manual) {
   if (!app.isPackaged) { if (manual) notify({ title: 'Updates', body: 'Updates work in the installed app only.' }); return; }
   try {
     if (!updater) {
       updater = require('electron-updater').autoUpdater;
       updater.autoDownload = true; updater.autoInstallOnAppQuit = true;
-      updater.on('update-downloaded', i => { updateReady = true; notify({ title: `PLL Office ${i.version} is ready`, body: 'It installs the next time PLL Office is closed from the tray, or click here and choose Restart in Settings → This computer.', page: 'settings' }); send('update', { ready: true, version: i.version }); });
+      updater.on('update-downloaded', i => { updateReady = true; updateVer = i.version; notify({ title: `PLL Office ${i.version} is ready`, body: 'It installs the next time PLL Office is closed from the tray, or click here and choose Restart in Settings → This computer.', page: 'settings' }); send('update', { ready: true, version: i.version }); });
       updater.on('update-not-available', () => { if (manual) notify({ title: 'PLL Office is up to date', body: `Version ${app.getVersion()}` }); });
       updater.on('error', e => { if (manual) notify({ title: 'Update check failed', body: String(e?.message || e).slice(0, 160) }); });
     }
@@ -438,5 +438,6 @@ app.whenReady().then(() => {
   createTray();
   setTimeout(waStartAll, 4000);                 // after PLL Office is on screen
   setTimeout(() => checkUpdates(false), 15000);
-  setInterval(() => checkUpdates(false), 4 * 3600e3);
+  setInterval(() => checkUpdates(false), 3600e3);                       // every hour
+  setInterval(() => { if (updateReady) send('update', { ready: true, version: updateVer }); }, 30 * 60e3);   // remind until restarted
 });
