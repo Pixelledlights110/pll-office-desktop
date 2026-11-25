@@ -310,6 +310,18 @@ handle('bill', (_e, html, name, o = {}) => new Promise(res => {
   });
 }));
 handle('open-bills', (_e, file) => shell.openPath(file && String(file).startsWith(billDir()) ? file : billDir()));
+// ---------- parcel photos: a copy of every photo on this computer (Documents\PLL Photos\date\parcel\kind.jpg) ----------
+const photoDir = () => path.join(app.getPath('documents'), 'PLL Photos');
+handle('save-photo', (_e, buf, rel) => {
+  try {
+    const parts = String(rel || '').split('/').map(x => x.replace(/[\\/:*?"<>|]+/g, '-').replace(/^\.+/, '').slice(0, 80)).filter(Boolean).slice(-3);
+    if (!parts.length || !/\.jpe?g$/i.test(parts[parts.length - 1])) return { ok: false };
+    const file = path.join(photoDir(), ...parts);
+    fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, Buffer.from(buf));
+    return { ok: true, file };
+  } catch { return { ok: false }; }
+});
+handle('open-photos', () => { fs.mkdirSync(photoDir(), { recursive: true }); return shell.openPath(photoDir()); });
 handle('pick-bills-folder', async () => { const r = await require('electron').dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: billDir() }); if (!r.canceled && r.filePaths[0]) { cfg.billDir = r.filePaths[0]; saveCfg(); } return billDir(); });
 handle('notify', (_e, o = {}) => notify(o));
 handle('badge', (_e, n, png) => setBadge(Number(n) || 0, typeof png === 'string' && png.startsWith('data:image/png') ? png : ''));
