@@ -130,6 +130,7 @@ function createWindow() {
   if (cfg.maximized) win.maximize();
   win.once('ready-to-show', () => { if (!process.argv.includes('--hidden')) win.show(); });
   const wc = win.webContents;
+  wc.setUserAgent(OWN_UA);
   wc.setZoomFactor(cfg.zoom || 1);
   wc.loadURL(appUrl());
 
@@ -198,8 +199,13 @@ const UA_META = {
   fullVersionList: [{ brand: 'Google Chrome', version: CHROME_FULL }, { brand: 'Chromium', version: CHROME_FULL }, { brand: 'Not_A Brand', version: '24.0.0.0' }],
   platform: 'Windows', platformVersion: '15.0.0', architecture: 'x86', model: '', mobile: false, bitness: '64', wow64: false,
 };
+const OWN_UA = app.userAgentFallback;
+app.userAgentFallback = chromeUA();      // every worker and background request looks like Chrome too
 function asChrome(wc) {
-  try { if (!wc.debugger.isAttached()) wc.debugger.attach('1.3'); wc.debugger.sendCommand('Emulation.setUserAgentOverride', { userAgent: chromeUA(), acceptLanguage: 'en-IN,en', platform: 'Win32', userAgentMetadata: UA_META }).catch(() => {}); } catch { /* the UA text alone still applies */ }
+  try { if (!wc.debugger.isAttached()) wc.debugger.attach('1.3'); // WhatsApp's offline helper (service worker) is what keeps showing the saved "update Chrome" page: switch it off for this view
+    wc.debugger.sendCommand('Page.enable').catch(() => {});
+    wc.debugger.sendCommand('Page.addScriptToEvaluateOnNewDocument', { source: `try { if (navigator.serviceWorker) { navigator.serviceWorker.getRegistrations().then(l => l.forEach(r => r.unregister())).catch(() => {}); navigator.serviceWorker.register = () => Promise.reject(new Error('off')); } } catch (e) {}` }).catch(() => {});
+    wc.debugger.sendCommand('Emulation.setUserAgentOverride', { userAgent: chromeUA(), acceptLanguage: 'en-IN,en', platform: 'Win32', userAgentMetadata: UA_META }).catch(() => {}); } catch { /* the UA text alone still applies */ }
 }
 // the "update Chrome" page can stay saved by WhatsApp's own offline cache: clear only that cache (the sign-in stays) and load again
 async function waFresh(ses, wc) { try { await ses.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] }); await ses.clearCache(); } catch {} if (!wc.isDestroyed()) wc.loadURL(WA_URL); }
@@ -229,7 +235,7 @@ function waView(id) {
   });
   wc.on('did-fail-load', (_e, code, _d, _u, isMain) => { if (isMain && code !== -3) setTimeout(() => !wc.isDestroyed() && wc.loadURL(WA_URL), 15000); });
   // once per number after this update: drop WhatsApp's saved offline page from the older app version
-  if ((cfg.waCacheV || {})[id] !== 2) { cfg.waCacheV = { ...(cfg.waCacheV || {}), [id]: 2 }; saveCfg(); waFresh(ses, wc); } else wc.loadURL(WA_URL);
+  waFresh(ses, wc);   // every start: drop WhatsApp's saved offline page (the sign-in stays), then load
   WA.set(id, { view, unread: 0 });
   return view;
 }
@@ -415,7 +421,7 @@ handle('wa-remove', async (_e, id) => {
 handle('wa-show', (_e, id, rect) => waShow(id, rect));
 handle('wa-bounds', (_e, rect) => { waRect = rect; layoutWa(); });
 handle('wa-hide', () => waHide());
-handle('wa-reload', (_e, id) => WA.get(id)?.view.webContents.reload());
+handle('wa-reload', (_e, id) => { const w = WA.get(id); if (w) waFresh(w.view.webContents.session, w.view.webContents); });
 handle('wa-open-chat', (_e, phone, text) => openWaFromLink(`https://wa.me/${String(phone || '').replace(/\D/g, '')}${text ? '?text=' + encodeURIComponent(text) : ''}`));
 handle('retry', () => win.loadURL(appUrl()));
 
