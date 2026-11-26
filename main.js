@@ -389,7 +389,12 @@ handle('bill', (_e, html, name, o = {}) => new Promise(res => {
     w.webContents.print({ silent: !!name, deviceName: name || undefined, printBackground: true, pageSize: 'A5', margins: { marginType: 'none' } }, (d, why) => { w.destroy(); res({ ok: d, file, error: d ? '' : why || '' }); });
   });
 }));
-handle('open-bills', (_e, file) => shell.openPath(file && String(file).startsWith(billDir()) ? file : billDir()));
+// Opens a saved bill PDF, or the folder. The path is resolved first: "<bills>\\..\\..\\x.exe" starts with the folder name
+// but points outside it, and openPath would run it. Only .pdf files inside the bills folder are opened.
+handle('open-bills', (_e, file) => {
+  const dir = path.resolve(billDir()), f = file ? path.resolve(String(file)) : '';
+  return shell.openPath(f && f.startsWith(dir + path.sep) && /\.pdf$/i.test(f) ? f : dir);
+});
 // ---------- parcel photos: a copy of every photo on this computer (Documents\PLL Photos\date\parcel\kind.jpg) ----------
 const photoDir = () => path.join(app.getPath('documents'), 'PLL Photos');
 handle('save-photo', (_e, buf, rel) => {
