@@ -395,6 +395,23 @@ handle('open-bills', (_e, file) => {
   const dir = path.resolve(billDir()), f = file ? path.resolve(String(file)) : '';
   return shell.openPath(f && f.startsWith(dir + path.sep) && /\.pdf$/i.test(f) ? f : dir);
 });
+// ---------- reports: an A4 PDF in Documents\PLL Reports\<month>\ (books, statements), then opened ----------
+const reportDir = () => path.join(app.getPath('documents'), 'PLL Reports');
+handle('report', (_e, html, name, o = {}) => new Promise(res => {
+  const w = new BrowserWindow({ show: false, webPreferences: { sandbox: true, javascript: false } });
+  const safe = String(name || 'report').replace(/[\\/:*?"<>|]+/g, '-').slice(0, 90);
+  w.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(String(html || ''))).then(async () => {
+    try {
+      const pdf = await w.webContents.printToPDF({ pageSize: 'A4', landscape: !!o.landscape, printBackground: true, margins: { marginType: 'default' } });
+      const dir = path.join(reportDir(), new Date().toISOString().slice(0, 7));
+      fs.mkdirSync(dir, { recursive: true }); const file = path.join(dir, safe + '.pdf'); fs.writeFileSync(file, pdf);
+      if (o.open !== false) shell.openPath(file);
+      res({ ok: true, file });
+    } catch (err) { res({ ok: false, error: String(err && err.message || err) }); }
+    w.destroy();
+  });
+}));
+handle('open-reports', () => { fs.mkdirSync(reportDir(), { recursive: true }); return shell.openPath(reportDir()); });
 // ---------- parcel photos: a copy of every photo on this computer (Documents\PLL Photos\date\parcel\kind.jpg) ----------
 const photoDir = () => path.join(app.getPath('documents'), 'PLL Photos');
 handle('save-photo', (_e, buf, rel) => {

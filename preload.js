@@ -14,6 +14,8 @@ contextBridge.exposeInMainWorld('pllDesktop', {
   printTest: kind => inv('print-test', kind),
   bill: (html, name, o) => inv('bill', html, name, o),   // saves an A5 PDF in the bills folder, then prints (A5 printer, else A4)
   openBills: file => inv('open-bills', file),
+  report: (html, name, o) => inv('report', html, name, o),   // A4 PDF in Documents\\PLL Reports, then opened
+  openReports: () => inv('open-reports'),
   pickBillsFolder: () => inv('pick-bills-folder'),
   savePhoto: (buf, rel) => inv('save-photo', buf, rel),   // copy of a parcel photo in Documents\\PLL Photos
   openPhotos: () => inv('open-photos'),

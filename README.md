@@ -9,6 +9,7 @@ What the app adds on top of the browser:
 |---|---|
 | WhatsApp inside | WhatsApp page shows WhatsApp Web inside PLL Office. Add more numbers with **Add number**; each stays signed in on this computer. Unread counts show in the menu and on the taskbar. `wa.me` links (abandoned carts, customers) open the chat inside. |
 | Silent printing | Settings → **This computer**: pick the 4 x 6 label printer and the A4 printer. Ship Desk labels then print straight away, no print window. |
+| Report PDFs | Books (P&L, Balance Sheet, Trial Balance, Journal) → **Print / PDF** saves a clean A4 PDF in Documents\PLL Reports\<month> and opens it. |
 | Sticker printer | Bluetooth works in the app. The first time, a small window lists printers; the choice is remembered. |
 | Tray | The X button hides the app to the tray (can be switched off). Right-click the tray icon to quit. |
 | Start with Windows | Settings → This computer, or the tray menu. Starts hidden in the tray. |
