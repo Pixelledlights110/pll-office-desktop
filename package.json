@@ -73,7 +73,7 @@
           ]
         }
       ],
-      "icon": "build/icon.png",
+      "icon": "build/icon-mac.png",
       "category": "public.app-category.business",
       "identity": null,
       "hardenedRuntime": false,
