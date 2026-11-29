@@ -24,6 +24,7 @@ contextBridge.exposeInMainWorld('pllDesktop', {
   flash: () => inv('flash'),
   updateNow: () => inv('update-now'),
   retry: () => inv('retry'),
+  protect: on => inv('protect', on),             // keep this window out of screenshots (seller screens)
   onGo: fn => on('go', fn),                         // (page, waId)
   onUpdate: fn => on('update', fn),
   wa: {

@@ -1,7 +1,7 @@
-# Builds PLL-Office-Setup-<version>.exe on GitHub (Windows) and publishes it as a GitHub Release v<version>.
+# Builds PLL-Office-Setup-<version>.exe (Windows) and PLL-Office-<version>-Mac.dmg (Mac, Intel + Apple chips) and publishes them as GitHub Release v<version>.
 # The installed apps check that Release and update themselves.
 # Run: Actions → Build PLL Office EXE → Run workflow. New version: raise "version" in package.json first.
-name: Build PLL Office EXE
+name: Build PLL Office EXE and Mac app
 on:
   workflow_dispatch:
 permissions:
@@ -32,3 +32,25 @@ jobs:
             gh release create "v$V" dist/*.exe dist/*.blockmap dist/latest.yml --title "PLL Office $V" --notes "PLL Office for Windows $V. Download PLL-Office-Setup-$V.exe and run it." --target "$GITHUB_SHA"
           fi
 # No Actions artifact: the installer is on the Release above (artifacts used up the 0.5 GB Actions storage).
+  mac:
+    needs: build
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22
+          cache: npm
+      - run: npm ci
+      - name: Copy the PLL Office screens into the app
+        run: node scripts/fetch-ui.js
+      - name: Build the Mac app (not signed with Apple)
+        env:
+          CSC_IDENTITY_AUTO_DISCOVERY: 'false'
+        run: npx electron-builder --mac --universal --publish never
+      - name: Add it to the release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          V=$(node -p "require('./package.json').version")
+          gh release upload "v$V" dist/*.dmg --clobber

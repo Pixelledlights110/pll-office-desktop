@@ -331,6 +331,8 @@ function createTray() {
 let updater = null, updateReady = false, updateVer = '';
 function checkUpdates(manual) {
   if (!app.isPackaged) { if (manual) notify({ title: 'Updates', body: 'Updates work in the installed app only.' }); return; }
+  // Mac without an Apple signing account cannot update itself: the screens still update from the server; a new app shell is installed by hand
+  if (process.platform === 'darwin') { if (manual) notify({ title: 'Updates on Mac', body: 'PLL Office screens update by themselves. For a new app version, download the Mac file from the Release page.' }); return; }
   try {
     if (!updater) {
       updater = require('electron-updater').autoUpdater;
@@ -446,6 +448,8 @@ handle('wa-hide', () => waHide());
 handle('wa-reload', (_e, id) => { const w = WA.get(id); if (w) waFresh(w.view.webContents.session, w.view.webContents); });
 handle('wa-open-chat', (_e, phone, text) => openWaFromLink(`https://wa.me/${String(phone || '').replace(/\D/g, '')}${text ? '?text=' + encodeURIComponent(text) : ''}`));
 handle('retry', () => win.loadURL(appUrl()));
+// seller screens: Windows and Mac leave this window out of screenshots and screen recordings
+handle('protect', (_e, on) => { try { win.setContentProtection(!!on); return true; } catch { return false; } });
 
 // ---------- start ----------
 app.on('second-instance', showWin);

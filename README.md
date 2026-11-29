@@ -1,4 +1,4 @@
-# PLL Office for Windows
+# PLL Office for Windows and Mac
 
 The Windows app of PLL Office. It opens the live PLL Office in its own window: same sign-in, same screens, and every
 change made on the server shows up at once. Nothing has to be reinstalled for PLL Office updates.
@@ -33,6 +33,13 @@ connection is saved on the server, so it works in the app too.
 
 Next version: change `"version"` in `package.json` (e.g. 1.0.1) and run the workflow again. Every installed app
 updates itself.
+
+## Mac
+
+The same workflow builds `PLL-Office-<version>-Mac.dmg` (one file for Intel and Apple-chip Macs). It is not signed
+with an Apple account, so the first time: open the .dmg, drag PLL Office to Applications, then in Applications
+**right-click PLL Office → Open → Open**. After that it opens normally. The screens update by themselves from the
+server; a new app version (rare) is installed by hand from the Release page.
 
 ## Change the server address
 
