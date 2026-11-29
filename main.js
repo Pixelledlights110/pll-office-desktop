@@ -149,10 +149,10 @@ function createWindow() {
   // no internet / server down: friendly page that retries by itself
   wc.on('did-fail-load', (_e, code, _d, url, isMain) => {
     if (!isMain || code === -3 || !isApp(url)) return;
-    offline = true;
+    offline = true; sideHide();
     wc.loadFile(path.join(__dirname, 'pages', 'offline.html'), { query: { u: appUrl() } });
   });
-  wc.on('did-finish-load', () => { if (isApp(wc.getURL())) offline = false; layoutWa(); });
+  wc.on('did-finish-load', () => { if (isApp(wc.getURL())) offline = false; layoutBoth(); });
 
   // keys: F5 / Ctrl+R reload, Ctrl + / - / 0 zoom, Ctrl+Shift+I tools, F11 full screen
   wc.on('before-input-event', (e, i) => {
@@ -170,10 +170,10 @@ function createWindow() {
   wc.on('select-bluetooth-device', (e, devices, cb) => { e.preventDefault(); btSelect(devices, cb); });
 
   const keepBounds = () => { if (!win.isMaximized() && !win.isMinimized() && !win.isFullScreen()) cfg.bounds = win.getBounds(); cfg.maximized = win.isMaximized(); saveCfg(); };
-  win.on('resize', () => { keepBounds(); layoutWa(); });
+  win.on('resize', () => { keepBounds(); layoutBoth(); });
   win.on('move', keepBounds);
-  win.on('maximize', () => { keepBounds(); layoutWa(); });
-  win.on('unmaximize', () => { keepBounds(); layoutWa(); });
+  win.on('maximize', () => { keepBounds(); layoutBoth(); });
+  win.on('unmaximize', () => { keepBounds(); layoutBoth(); });
   win.on('focus', () => win.flashFrame(false));
   win.on('close', e => {
     if (quitting || !cfg.closeToTray) return;
@@ -182,7 +182,7 @@ function createWindow() {
   });
 }
 function showWin() { if (!win) return; if (win.isMinimized()) win.restore(); win.show(); win.focus(); }
-function setZoom(z) { cfg.zoom = Math.min(2, Math.max(0.6, Math.round(z * 10) / 10)); win.webContents.setZoomFactor(cfg.zoom); saveCfg(); layoutWa(); }
+function setZoom(z) { cfg.zoom = Math.min(2, Math.max(0.6, Math.round(z * 10) / 10)); win.webContents.setZoomFactor(cfg.zoom); saveCfg(); layoutBoth(); }
 const send = (ch, ...a) => { if (win && !win.isDestroyed()) win.webContents.send(ch, ...a); };
 
 // ---------- WhatsApp inside (one view per number, each with its own saved sign-in) ----------
@@ -231,7 +231,16 @@ function waView(id) {
   wc.on('will-navigate', (e, url) => { if (!url.startsWith(WA_URL)) { e.preventDefault(); shell.openExternal(url); } });
   wc.on('page-title-updated', (_e, title) => {
     const n = Number((title.match(/^\((\d+)\)/) || [])[1] || 0), w = WA.get(id);
-    if (w && w.unread !== n) { const more = n > w.unread; w.unread = n; send('wa-unread', { id, n, total: waTotal() }); if (more && !win.isFocused()) win.flashFrame(true); updateTray(); }
+    if (w && w.unread !== n) {
+      const more = n > w.unread; w.unread = n; send('wa-unread', { id, n, total: waTotal() });
+      if (more && !win.isFocused()) win.flashFrame(true);
+      // WhatsApp's own pop-up does not always show inside the app: say it ourselves (count only, never the text)
+      if (more && (!win.isFocused() || waShown !== id) && Date.now() - (w.toldAt || 0) > 20000) {
+        w.toldAt = Date.now(); const a = cfg.wa.find(x => x.id === id);
+        notifyWa(id, `WhatsApp${cfg.wa.length > 1 ? ' · ' + (a?.name || '') : ''}`, `${n} unread message${n === 1 ? '' : 's'}`);
+      }
+      updateTray();
+    }
   });
   wc.on('did-fail-load', (_e, code, _d, _u, isMain) => { if (isMain && code !== -3) setTimeout(() => !wc.isDestroyed() && wc.loadURL(WA_URL), 15000); });
   // once per number after this update: drop WhatsApp's saved offline page from the older app version
@@ -240,6 +249,7 @@ function waView(id) {
   return view;
 }
 const waTotal = () => [...WA.values()].reduce((s, w) => s + w.unread, 0);
+function layoutBoth() { layoutWa(); layoutSide(); }
 function layoutWa() {
   if (!win || !waShown || !waRect || offline) return;
   const z = win.webContents.getZoomFactor(), v = waView(waShown);
@@ -266,6 +276,35 @@ function openWaFromLink(url) {
   showWin(); send('go', 'whatsapp', id);
 }
 function waStartAll() { for (const a of cfg.wa) waView(a.id); }   // in the background: notifications and unread counts work on every page
+
+// ---------- side browser beside WhatsApp (mini browser, Sheets, saved links) ----------
+let side = null, sideRect = null, sideOn = false;
+function sideView() {
+  if (side && !side.webContents.isDestroyed()) return side;
+  const ses = session.fromPartition('persist:side');
+  ses.setUserAgent(chromeUA());
+  ses.setPermissionRequestHandler((_wc, perm, ok) => ok(['clipboard-read', 'clipboard-sanitized-write', 'fullscreen'].includes(perm)));
+  side = new WebContentsView({ webPreferences: { session: ses, contextIsolation: true, sandbox: true, spellcheck: true } });
+  side.setBackgroundColor('#ffffff');
+  const wc = side.webContents;
+  wc.setUserAgent(chromeUA()); asChrome(wc); editMenu(wc);
+  wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) wc.loadURL(url); return { action: 'deny' }; });   // new tabs open here
+  const tell = () => { try { send('side-state', { url: wc.getURL(), title: wc.getTitle(), back: wc.navigationHistory.canGoBack(), fwd: wc.navigationHistory.canGoForward(), loading: wc.isLoading() }); } catch {} };
+  for (const ev of ['did-navigate', 'did-navigate-in-page', 'page-title-updated', 'did-start-loading', 'did-stop-loading']) wc.on(ev, tell);
+  return side;
+}
+function layoutSide() {
+  if (!win || !sideOn || !sideRect || offline) return;
+  const z = win.webContents.getZoomFactor();
+  sideView().setBounds({ x: Math.round(sideRect.x * z), y: Math.round(sideRect.y * z), width: Math.max(0, Math.round(sideRect.width * z)), height: Math.max(0, Math.round(sideRect.height * z)) });
+}
+function sideShow(rect, url) {
+  const v = sideView(); sideRect = rect; sideOn = true;
+  if (!win.contentView.children.includes(v)) win.contentView.addChildView(v);
+  layoutSide();
+  if (url) { const u = /^https?:\/\//i.test(url) ? url : /\.[a-z]{2,}/i.test(url) && !/\s/.test(url) ? 'https://' + url : 'https://www.google.com/search?q=' + encodeURIComponent(url); v.webContents.loadURL(u); }
+}
+function sideHide() { if (side && win.contentView.children.includes(side)) win.contentView.removeChildView(side); sideOn = false; }
 
 // ---------- Bluetooth chooser ----------
 let bt = null;   // { cb, win, devices }
@@ -295,6 +334,12 @@ function notify({ title, body, page }) {
   if (!Notification.isSupported()) return;
   const n = new Notification({ title: String(title || 'PLL Office').slice(0, 120), body: String(body || '').slice(0, 240), icon: ICON, silent: false });
   n.on('click', () => { showWin(); if (page) send('go', page); });
+  n.show();
+}
+function notifyWa(id, title, body) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title: String(title).slice(0, 120), body: String(body).slice(0, 240), icon: ICON, silent: false });
+  n.on('click', () => { showWin(); send('go', 'whatsapp', id); });
   n.show();
 }
 function updateTray() {
@@ -331,8 +376,8 @@ function createTray() {
 let updater = null, updateReady = false, updateVer = '';
 function checkUpdates(manual) {
   if (!app.isPackaged) { if (manual) notify({ title: 'Updates', body: 'Updates work in the installed app only.' }); return; }
-  // Mac without an Apple signing account cannot update itself: the screens still update from the server; a new app shell is installed by hand
-  if (process.platform === 'darwin') { if (manual) notify({ title: 'Updates on Mac', body: 'PLL Office screens update by themselves. For a new app version, download the Mac file from the Release page.' }); return; }
+  // Mac has no Apple signing account, so the usual updater cannot run: our own one downloads the new app and swaps it in
+  if (process.platform === 'darwin') { macCheck(manual).catch(e => { if (manual) notify({ title: 'Update check failed', body: String(e?.message || e).slice(0, 160) }); }); return; }
   try {
     if (!updater) {
       updater = require('electron-updater').autoUpdater;
@@ -343,6 +388,48 @@ function checkUpdates(manual) {
     }
     updater.checkForUpdates().catch(() => {});
   } catch {}
+}
+
+// ---------- Mac: update without Apple signing ----------
+// Reads the newest GitHub release, downloads PLL-Office-<v>-Mac.zip (in the background), unpacks it with ditto, and on
+// "Restart" a small script waits for the app to close, moves the old app to the temp folder (not deleted), puts the new
+// one in its place, clears the download mark (so macOS does not block it) and opens it.
+const REPO = 'Pixelledlights110/pll-office-desktop';
+let macNew = null;   // { version, app: path of the unpacked new app }
+const newer = (a, b) => { const x = String(a).split('.').map(Number), y = String(b).split('.').map(Number); for (let i = 0; i < 3; i++) { if ((x[i] || 0) !== (y[i] || 0)) return (x[i] || 0) > (y[i] || 0); } return false; };
+async function macCheck(manual) {
+  if (macNew) { if (manual) notify({ title: `PLL Office ${macNew.version} is ready`, body: 'Settings → This computer → Restart to update.', page: 'settings' }); return; }
+  const r = await net.fetch(`https://api.github.com/repos/${REPO}/releases/latest`, { headers: { 'User-Agent': 'PLL-Office', Accept: 'application/vnd.github+json' } });
+  if (!r.ok) throw new Error(`GitHub answered ${r.status}`);
+  const rel = await r.json(), ver = String(rel.tag_name || '').replace(/^v/, '');
+  if (!newer(ver, app.getVersion())) { if (manual) notify({ title: 'PLL Office is up to date', body: `Version ${app.getVersion()}` }); return; }
+  const asset = (rel.assets || []).find(a => /-Mac\.zip$/i.test(a.name));
+  if (!asset) { if (manual) notify({ title: `PLL Office ${ver} is out`, body: 'The Mac file is not ready yet. Try again later.' }); return; }
+  const os = require('os'), dir = fs.mkdtempSync(path.join(os.tmpdir(), 'pll-update-')), zip = path.join(dir, asset.name);
+  const d = await net.fetch(asset.browser_download_url, { headers: { 'User-Agent': 'PLL-Office' } });
+  if (!d.ok) throw new Error(`Download failed (${d.status})`);
+  fs.writeFileSync(zip, Buffer.from(await d.arrayBuffer()));
+  await new Promise((ok, no) => require('child_process').execFile('/usr/bin/ditto', ['-x', '-k', zip, dir], e => e ? no(e) : ok()));
+  const name = fs.readdirSync(dir).find(f => f.endsWith('.app'));
+  if (!name) throw new Error('The downloaded file has no app inside');
+  macNew = { version: ver, app: path.join(dir, name) };
+  updateReady = true; updateVer = ver;
+  notify({ title: `PLL Office ${ver} is ready`, body: 'Click here, then Settings → This computer → Restart to update. It also updates the next time you quit PLL Office.', page: 'settings' });
+  send('update', { ready: true, version: ver });
+}
+function macInstall(relaunch = true) {
+  if (!macNew) return false;
+  const cur = path.resolve(process.execPath, '..', '..', '..');   // …/PLL Office.app
+  if (!cur.endsWith('.app')) return false;
+  const old = path.join(require('os').tmpdir(), `PLL-Office-old-${Date.now()}.app`);
+  const q = v => `'${String(v).replace(/'/g, `'\\''`)}'`;
+  const sh = `while kill -0 ${process.pid} 2>/dev/null; do sleep 0.5; done
+mv ${q(cur)} ${q(old)} && /usr/bin/ditto ${q(macNew.app)} ${q(cur)} || { mv ${q(old)} ${q(cur)}; ${relaunch ? `open ${q(cur)};` : ''} exit 1; }
+/usr/bin/xattr -cr ${q(cur)}
+${relaunch ? `open ${q(cur)}` : ''}`;
+  const c = require('child_process').spawn('/bin/sh', ['-c', sh], { detached: true, stdio: 'ignore' });
+  c.unref(); macNew = null;
+  return true;
 }
 
 // ---------- bridge for the PLL Office page (only our own pages may call it) ----------
@@ -430,7 +517,10 @@ handle('pick-bills-folder', async () => { const r = await require('electron').di
 handle('notify', (_e, o = {}) => notify(o));
 handle('badge', (_e, n, png) => setBadge(Number(n) || 0, typeof png === 'string' && png.startsWith('data:image/png') ? png : ''));
 handle('flash', () => { if (win && !win.isFocused()) win.flashFrame(true); });
-handle('update-now', () => { if (updateReady && updater) { quitting = true; updater.quitAndInstall(); } else checkUpdates(true); });
+handle('update-now', () => {
+  if (process.platform === 'darwin') { if (macNew) { quitting = true; macInstall(true); app.quit(); } else checkUpdates(true); return; }
+  if (updateReady && updater) { quitting = true; updater.quitAndInstall(); } else checkUpdates(true);
+});
 // WhatsApp numbers
 handle('wa-list', () => cfg.wa.map(a => ({ ...a, unread: WA.get(a.id)?.unread || 0 })));
 handle('wa-add', (_e, name) => { const id = 'wa' + Date.now().toString(36); cfg.wa.push({ id, name: String(name || 'WhatsApp').slice(0, 40) }); saveCfg(); waView(id); return id; });
@@ -444,7 +534,11 @@ handle('wa-remove', async (_e, id) => {
 });
 handle('wa-show', (_e, id, rect) => waShow(id, rect));
 handle('wa-bounds', (_e, rect) => { waRect = rect; layoutWa(); });
-handle('wa-hide', () => waHide());
+handle('wa-hide', () => { waHide(); sideHide(); });
+handle('side-show', (_e, rect, url) => sideShow(rect, url ? String(url).slice(0, 2000) : ''));
+handle('side-bounds', (_e, rect) => { sideRect = rect; layoutSide(); });
+handle('side-hide', () => sideHide());
+handle('side-go', (_e, what) => { if (!side) return; const wc = side.webContents, h = wc.navigationHistory; if (what === 'back' && h.canGoBack()) h.goBack(); else if (what === 'fwd' && h.canGoForward()) h.goForward(); else if (what === 'reload') wc.reload(); else if (what === 'out') shell.openExternal(wc.getURL()); });
 handle('wa-reload', (_e, id) => { const w = WA.get(id); if (w) waFresh(w.view.webContents.session, w.view.webContents); });
 handle('wa-open-chat', (_e, phone, text) => openWaFromLink(`https://wa.me/${String(phone || '').replace(/\D/g, '')}${text ? '?text=' + encodeURIComponent(text) : ''}`));
 handle('retry', () => win.loadURL(appUrl()));
@@ -453,7 +547,7 @@ handle('protect', (_e, on) => { try { win.setContentProtection(!!on); return tru
 
 // ---------- start ----------
 app.on('second-instance', showWin);
-app.on('before-quit', () => { quitting = true; });
+app.on('before-quit', () => { quitting = true; if (process.platform === 'darwin' && macNew) macInstall(false); });   // Mac: a downloaded update goes in when the app is quit
 app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(); });
 app.whenReady().then(() => {
   loadCfg();

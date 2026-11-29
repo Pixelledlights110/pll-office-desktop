@@ -39,7 +39,9 @@ updates itself.
 The same workflow builds `PLL-Office-<version>-Mac.dmg` (one file for Intel and Apple-chip Macs). It is not signed
 with an Apple account, so the first time: open the .dmg, drag PLL Office to Applications, then in Applications
 **right-click PLL Office → Open → Open**. After that it opens normally. The screens update by themselves from the
-server; a new app version (rare) is installed by hand from the Release page.
+server. From 1.4.0 the Mac app also updates itself: it checks GitHub every hour, downloads `PLL-Office-<version>-Mac.zip`
+in the background, and swaps the app when you press Restart (Settings → This computer) or quit it. The old app is moved
+to the temp folder, not deleted. The app is ad-hoc signed (no Apple account), so the first install still needs Open Anyway.
 
 ## Change the server address
 

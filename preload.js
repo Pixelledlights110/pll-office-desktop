@@ -39,6 +39,13 @@ contextBridge.exposeInMainWorld('pllDesktop', {
     openChat: (phone, text) => inv('wa-open-chat', phone, text),
     onUnread: fn => on('wa-unread', fn),
   },
+  side: {
+    show: (rect, url) => inv('side-show', rect, url),
+    bounds: rect => inv('side-bounds', rect),
+    hide: () => inv('side-hide'),
+    go: what => inv('side-go', what),
+    onState: fn => on('side-state', fn),
+  },
   // Bluetooth chooser window only
   bt: { ready: () => ipcRenderer.send('bt-ready'), pick: id => ipcRenderer.send('bt-pick', id), onDevices: fn => on('bt-devices', fn) },
 });

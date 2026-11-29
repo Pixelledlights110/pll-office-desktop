@@ -44,7 +44,7 @@ jobs:
       - run: npm ci
       - name: Copy the PLL Office screens into the app
         run: node scripts/fetch-ui.js
-      - name: Build the Mac app (not signed with Apple)
+      - name: Build the Mac app (ad-hoc signed, no Apple account)
         env:
           CSC_IDENTITY_AUTO_DISCOVERY: 'false'
         run: npx electron-builder --mac --universal --publish never
@@ -53,4 +53,4 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           V=$(node -p "require('./package.json').version")
-          gh release upload "v$V" dist/*.dmg --clobber
+          gh release upload "v$V" dist/*.dmg dist/*-Mac.zip --clobber
