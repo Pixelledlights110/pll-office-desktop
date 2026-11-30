@@ -7,21 +7,38 @@ h1{font-size:16px;margin:18px 18px 4px}p{margin:0 18px 12px;color:var(--mut);fon
 #l{flex:1;overflow:auto;border-top:1px solid var(--line);border-bottom:1px solid var(--line)}
 button.d{display:block;width:100%;text-align:left;padding:12px 18px;border:0;border-bottom:1px solid var(--line);background:none;color:inherit;font:inherit;cursor:pointer}
 button.d:hover,button.d:focus{background:var(--hov);outline:none}button.d small{display:block;color:var(--mut);font-size:12px}
-.f{display:flex;justify-content:space-between;align-items:center;padding:12px 18px}.s{color:var(--mut);font-size:12.5px}
-.c{border:1px solid var(--line);background:none;color:inherit;border-radius:8px;padding:8px 16px;font:inherit;cursor:pointer}
+button.d .tag{font-size:11px;color:#fff;background:var(--brand);border-radius:99px;padding:1px 8px;margin-left:6px}
+.e{padding:24px 18px;color:var(--mut);font-size:13px;line-height:1.5}
+.f{display:flex;gap:8px;align-items:center;flex-wrap:wrap;padding:12px 18px}.s{color:var(--mut);font-size:12.5px;flex:1 1 100%}
+.c{border:1px solid var(--line);background:none;color:inherit;border-radius:8px;padding:8px 14px;font:inherit;cursor:pointer}
+.c.p{background:var(--brand);border-color:var(--brand);color:#fff}
+#pin{display:none;padding:12px 18px;border-top:1px solid var(--line)}#pin input{font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;width:120px;background:none;color:inherit}
 </style></head><body>
-<h1>Choose the sticker printer</h1><p>Switch the printer on and keep it near this computer. PLL Office remembers your choice.</p>
-<div id="l"></div>
-<div class="f"><span class="s" id="s">Searching…</span><button class="c" id="x">Cancel</button></div>
+<h1>Choose the sticker printer</h1><p>Switch the printer on and keep it near this computer. Every device found is listed, also those without a name. PLL Office remembers your choice.</p>
+<div id="l"><div class="e">Searching…</div></div>
+<div id="pin"><div style="margin-bottom:8px">The printer asks for a PIN to pair. Most printers use <b>0000</b> or <b>1234</b>.</div>
+  <input id="pv" value="0000" inputmode="numeric" aria-label="PIN"> <button class="c p" id="po">Pair</button> <button class="c" id="pn">Cancel</button></div>
+<div class="f"><span class="s" id="s">Searching…</span>
+  <button class="c" id="a">Search again</button><button class="c" id="g" style="display:none">Forget the saved printer</button><span style="flex:1"></span><button class="c" id="x">Cancel</button></div>
 <script>
-const B = window.pllDesktop.bt, l = document.getElementById('l');
+const B = window.pllDesktop.bt, l = document.getElementById('l'), $ = id => document.getElementById(id);
 const esc = s => String(s).replace(/[&<>"]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;' }[c]));
-B.onDevices(list => {
-  document.getElementById('s').textContent = list.length ? `${list.length} found, still searching…` : 'Searching…';
-  l.innerHTML = list.map(d => `<button class="d" data-id="${esc(d.id)}">${esc(d.name)}<small>${esc(d.id)}</small></button>`).join('');
+B.onDevices(d => {
+  const list = d.list || [];
+  $('s').textContent = d.again ? 'Searching again…' : list.length ? `${list.length} found, still searching…` : 'Searching…';
+  $('g').style.display = d.saved ? '' : 'none';
+  $('g').textContent = d.saved ? `Forget the saved printer (${d.saved})` : 'Forget the saved printer';
+  l.innerHTML = list.length ? list.map(x => `<button class="d" data-id="${esc(x.id)}">${esc(x.name)}${x.saved ? '<span class="tag">saved</span>' : ''}<small>${esc(x.id)}</small></button>`).join('')
+    : '<div class="e">Searching… If the printer does not come: switch it off and on, keep it close, then press "Search again".</div>';
 });
 l.addEventListener('click', e => { const b = e.target.closest('button.d'); if (b) B.pick(b.dataset.id); });
-document.getElementById('x').onclick = () => B.pick('');
+$('a').onclick = () => B.again();
+$('g').onclick = () => B.forget();
+$('x').onclick = () => B.pick('');
+B.onAskPin(() => { $('pin').style.display = 'block'; $('pv').focus(); $('pv').select(); $('s').textContent = 'Pairing…'; });
+$('po').onclick = () => { B.pin($('pv').value.trim() || '0000'); $('pin').style.display = 'none'; };
+$('pn').onclick = () => { B.pin(''); $('pin').style.display = 'none'; };
 addEventListener('keydown', e => { if (e.key === 'Escape') B.pick(''); });
+if (location.hash === '#pin') { document.title = 'Printer PIN'; for (const el of document.querySelectorAll('h1,p,#l,.f')) el.style.display = 'none'; }
 B.ready();
 </script></body></html>

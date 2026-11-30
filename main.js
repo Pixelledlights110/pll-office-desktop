@@ -307,27 +307,60 @@ function sideShow(rect, url) {
 function sideHide() { if (side && win.contentView.children.includes(side)) win.contentView.removeChildView(side); sideOn = false; }
 
 // ---------- Bluetooth chooser ----------
-let bt = null;   // { cb, win, devices }
+// Lists every device Electron reports (also those without a name), updates while devices arrive, can search again
+// and forget the saved printer. A printer that asks for pairing (Windows) is confirmed by setBluetoothPairingHandler.
+let bt = null;   // { cb, win, devices, again }
+const btList = () => (bt?.devices || []).map(d => ({ id: d.deviceId, name: d.deviceName || 'Unknown device', saved: !!cfg.btLast && d.deviceName === cfg.btLast }));
+const btSend = () => { if (bt?.win && !bt.win.isDestroyed()) bt.win.webContents.send('bt-devices', { list: btList(), saved: cfg.btLast || '', again: !!bt.again }); };
+let btClosedAt = 0;   // the chooser was closed while searching again: that new search is cancelled
 function btSelect(devices, cb) {
+  if (!bt && Date.now() - btClosedAt < 5000) { btClosedAt = 0; cb(''); return; }
   const last = devices.find(d => cfg.btLast && d.deviceName === cfg.btLast);
-  if (last) { cb(last.deviceId); bt?.win?.close(); bt = null; return; }
+  if (last && !bt?.win) { cb(last.deviceId); return; }   // the saved printer is on: no chooser
   if (!bt) {
     bt = { cb, devices };
-    bt.win = new BrowserWindow({ parent: win, modal: true, width: 420, height: 460, resizable: false, minimizable: false, maximizable: false, title: 'Choose the sticker printer', icon: ICON, autoHideMenuBar: true,
+    bt.win = new BrowserWindow({ parent: win, modal: true, width: 440, height: 520, resizable: false, minimizable: false, maximizable: false, title: 'Choose the sticker printer', icon: ICON, autoHideMenuBar: true,
       backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b1220' : '#ffffff', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true } });
     bt.win.setMenu(null);
     bt.win.loadFile(path.join(__dirname, 'pages', 'bluetooth.html'));
-    bt.win.on('closed', () => { if (bt) { bt.cb(''); bt = null; } });
+    bt.win.on('closed', () => { if (bt) { const c = bt.cb; if (!c) btClosedAt = Date.now(); bt = null; c?.(''); } });
   }
-  bt.cb = cb; bt.devices = devices;
-  bt.win.webContents.send('bt-devices', devices.map(d => ({ id: d.deviceId, name: d.deviceName || 'Unknown device' })));
+  bt.cb = cb; bt.devices = devices; bt.again = false;
+  btSend();
 }
 ipcMain.on('bt-pick', (e, id) => {
   if (!bt || e.sender !== bt.win.webContents) return;
+  if (id && !bt.cb) return;   // searching again: the list comes back in a moment
   const d = bt.devices.find(x => x.deviceId === id); if (d?.deviceName) { cfg.btLast = d.deviceName; saveCfg(); }
-  const b = bt; bt = null; b.cb(id || ''); b.win.close();
+  const b = bt; bt = null; b.cb?.(id || ''); b.win.close();
 });
-ipcMain.on('bt-ready', e => { if (bt && e.sender === bt.win.webContents) e.sender.send('bt-devices', bt.devices.map(d => ({ id: d.deviceId, name: d.deviceName || 'Unknown device' }))); });
+ipcMain.on('bt-ready', e => { if (pinWin && e.sender === pinWin.webContents) return e.sender.send('bt-ask-pin', ''); if (bt && e.sender === bt.win.webContents) btSend(); });
+// Search again: end this search and start a new one from the page (with a user gesture, so Chrome allows it); the window stays
+ipcMain.on('bt-again', async e => {
+  if (!bt || e.sender !== bt.win.webContents) return;
+  const c = bt.cb; bt.cb = null; bt.devices = []; bt.again = true; btSend();
+  try { await win.webContents.executeJavaScript('window.__pllBtAgain = Date.now(); 1', true); } catch {}
+  c?.('');
+  setTimeout(() => win.webContents.executeJavaScript('window.pllBtAgain ? window.pllBtAgain() : 0', true).catch(() => {}), 400);
+});
+ipcMain.on('bt-forget', e => {
+  if (!bt || e.sender !== bt.win.webContents) return;
+  cfg.btLast = ''; saveCfg(); btSend();
+});
+// a printer that asks to pair: confirm it; a PIN is asked in the chooser (printers often use 0000 or 1234)
+let btPin = null, pinWin = null;
+ipcMain.on('bt-pin', (e, pin) => { const f = btPin; btPin = null; f?.(pin); if (pinWin && !pinWin.isDestroyed()) pinWin.close(); pinWin = null; });
+function btPairing(details, callback) {
+  if (details.pairingKind !== 'providePin') return callback({ confirmed: true });   // "confirm" / "confirmPin": the printer has no screen, so yes
+  btPin = pin => callback(pin ? { confirmed: true, pin: String(pin) } : { confirmed: false });
+  if (bt?.win && !bt.win.isDestroyed()) return bt.win.webContents.send('bt-ask-pin', details.deviceId);
+  // the chooser is already closed (pairing comes when connecting): a small window asks for the PIN
+  pinWin = new BrowserWindow({ parent: win, modal: true, width: 380, height: 230, resizable: false, minimizable: false, maximizable: false, title: 'Printer PIN', icon: ICON, autoHideMenuBar: true,
+    backgroundColor: nativeTheme.shouldUseDarkColors ? '#0b1220' : '#ffffff', webPreferences: { preload: path.join(__dirname, 'preload.js'), contextIsolation: true, sandbox: true } });
+  pinWin.setMenu(null);
+  pinWin.loadFile(path.join(__dirname, 'pages', 'bluetooth.html'), { hash: 'pin' });
+  pinWin.on('closed', () => { pinWin = null; const f = btPin; btPin = null; f?.(''); });
+}
 
 // ---------- notifications, badge, tray ----------
 function notify({ title, body, page }) {
@@ -552,7 +585,11 @@ app.on('window-all-closed', () => { if (process.platform !== 'darwin') app.quit(
 app.whenReady().then(() => {
   loadCfg();
   nativeTheme.themeSource = 'system';
-  session.defaultSession.setPermissionRequestHandler((wc, perm, okFn) => okFn(isApp(wc.getURL()) && ['notifications', 'media', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'bluetooth'].includes(perm)));
+  const PERMS = ['notifications', 'media', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen', 'bluetooth'];
+  session.defaultSession.setPermissionRequestHandler((wc, perm, okFn) => okFn(isApp(wc.getURL()) && PERMS.includes(perm)));
+  // checks: Bluetooth for PLL Office only; everything else as Electron's default (allowed), so WhatsApp and the side panel work as before
+  session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => perm === 'bluetooth' ? isApp(origin || wc?.getURL() || '') : true);
+  session.defaultSession.setBluetoothPairingHandler(btPairing);   // Windows: printers that ask for pairing connect
   uiServe();
   createWindow();
   createTray();

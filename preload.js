@@ -47,5 +47,6 @@ contextBridge.exposeInMainWorld('pllDesktop', {
     onState: fn => on('side-state', fn),
   },
   // Bluetooth chooser window only
-  bt: { ready: () => ipcRenderer.send('bt-ready'), pick: id => ipcRenderer.send('bt-pick', id), onDevices: fn => on('bt-devices', fn) },
+  bt: { ready: () => ipcRenderer.send('bt-ready'), pick: id => ipcRenderer.send('bt-pick', id), onDevices: fn => on('bt-devices', fn),
+    again: () => ipcRenderer.send('bt-again'), forget: () => ipcRenderer.send('bt-forget'), onAskPin: fn => on('bt-ask-pin', fn), pin: p => ipcRenderer.send('bt-pin', p) },
 });
