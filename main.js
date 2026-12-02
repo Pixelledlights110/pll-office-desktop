@@ -174,7 +174,7 @@ function createWindow() {
   win.on('move', keepBounds);
   win.on('maximize', () => { keepBounds(); layoutBoth(); });
   win.on('unmaximize', () => { keepBounds(); layoutBoth(); });
-  win.on('focus', () => win.flashFrame(false));
+  win.on('focus', () => { if (!win.isDestroyed()) win.flashFrame(false); });
   win.on('close', e => {
     if (quitting || !cfg.closeToTray) return;
     e.preventDefault(); win.hide();
@@ -230,6 +230,7 @@ function waView(id) {
   wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
   wc.on('will-navigate', (e, url) => { if (!url.startsWith(WA_URL)) { e.preventDefault(); shell.openExternal(url); } });
   wc.on('page-title-updated', (_e, title) => {
+    if (!win || win.isDestroyed() || wc.isDestroyed()) return;   // 1.4.1: the window was closed (crash "Object has been destroyed")
     const n = Number((title.match(/^\((\d+)\)/) || [])[1] || 0), w = WA.get(id);
     if (w && w.unread !== n) {
       const more = n > w.unread; w.unread = n; send('wa-unread', { id, n, total: waTotal() });
@@ -549,7 +550,7 @@ handle('open-photos', () => { fs.mkdirSync(photoDir(), { recursive: true }); ret
 handle('pick-bills-folder', async () => { const r = await require('electron').dialog.showOpenDialog(win, { properties: ['openDirectory', 'createDirectory'], defaultPath: billDir() }); if (!r.canceled && r.filePaths[0]) { cfg.billDir = r.filePaths[0]; saveCfg(); } return billDir(); });
 handle('notify', (_e, o = {}) => notify(o));
 handle('badge', (_e, n, png) => setBadge(Number(n) || 0, typeof png === 'string' && png.startsWith('data:image/png') ? png : ''));
-handle('flash', () => { if (win && !win.isFocused()) win.flashFrame(true); });
+handle('flash', () => { if (win && !win.isDestroyed() && !win.isFocused()) win.flashFrame(true); });
 handle('update-now', () => {
   if (process.platform === 'darwin') { if (macNew) { quitting = true; macInstall(true); app.quit(); } else checkUpdates(true); return; }
   if (updateReady && updater) { quitting = true; updater.quitAndInstall(); } else checkUpdates(true);
