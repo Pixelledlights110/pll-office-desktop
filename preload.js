@@ -38,6 +38,8 @@ contextBridge.exposeInMainWorld('pllDesktop', {
     reload: id => inv('wa-reload', id),
     openChat: (phone, text) => inv('wa-open-chat', phone, text),
     onUnread: fn => on('wa-unread', fn),
+    setCalls: (id, decline) => inv('wa-calls', id, decline),   // 1.5.0: decline WhatsApp calls on this number
+    onCall: fn => on('wa-call', fn),
   },
   side: {
     show: (rect, url) => inv('side-show', rect, url),

@@ -209,6 +209,26 @@ function asChrome(wc) {
 }
 // the "update Chrome" page can stay saved by WhatsApp's own offline cache: clear only that cache (the sign-in stays) and load again
 async function waFresh(ses, wc) { try { await ses.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] }); await ses.clearCache(); } catch {} if (!wc.isDestroyed()) wc.loadURL(WA_URL); }
+// 1.5.0 (owner, 3 Dec 2026): a WhatsApp call to a number in the app is declined at once (switch per number: "Decline calls",
+// on by default). WhatsApp's call screen has a Decline button; it is pressed as soon as it shows. Nothing is sent to the caller.
+const NO_CALLS_JS = `(() => {
+  if (window.__pllCalls) return; window.__pllCalls = true;
+  // only a button inside a small call box ("Incoming voice call", "is calling…"), never one in a chat or a big panel
+  const isCall = el => { for (let p = el.parentElement, i = 0; p && i < 6 && p !== document.body; p = p.parentElement, i++) { const t = ((p.getAttribute && (p.getAttribute('aria-label') || '')) + ' ' + (p.innerText || '')); if (t.length > 400) return false; if (/(voice|video) call|incoming call|is calling|calling\\u2026|calling\\.\\.\\./i.test(t)) return true; } return false; };
+  const look = () => {
+    if (!window.__pllNoCalls) return;
+    const btns = [...document.querySelectorAll('button,[role="button"],span[data-icon],div[aria-label]')].filter(b => {
+      const t = ((b.getAttribute('aria-label') || '') + ' ' + (b.getAttribute('title') || '') + ' ' + (b.getAttribute('data-icon') || '') + ' ' + (b.innerText || '')).trim();
+      return /^(decline|reject)$/i.test((b.getAttribute('aria-label') || b.innerText || '').trim()) || /call-?(decline|reject)|decline-?call|reject-?call/i.test(t);
+    });
+    for (const b of btns) { const btn = b.closest('button,[role="button"]') || b; if (!isCall(btn) || btn.__pllDone) continue; btn.__pllDone = true;
+      let who = ''; for (let p = btn, i = 0; p && i < 8 && !who; p = p.parentElement, i++) { const m = (p.innerText || '').split('\\n').map(x => x.trim()).filter(x => x && !/call|decline|accept|reject|whatsapp/i.test(x)); if (m.length) who = m[0].slice(0, 60); }
+      btn.click(); console.log('PLL_CALL_DECLINED:' + who); }
+  };
+  new MutationObserver(() => { clearTimeout(window.__pllT); window.__pllT = setTimeout(look, 150); }).observe(document.documentElement, { childList: true, subtree: true });
+  setInterval(look, 2000);
+})()`;
+const setNoCalls = (wc, on) => { if (wc && !wc.isDestroyed()) wc.executeJavaScript(`window.__pllNoCalls = ${on ? 'true' : 'false'}; ${NO_CALLS_JS}`).catch(() => {}); };
 function waView(id) {
   if (WA.has(id)) return WA.get(id).view;
   const ses = session.fromPartition('persist:wa-' + id);
@@ -221,10 +241,17 @@ function waView(id) {
   asChrome(wc);
   let healed = 0;
   wc.on('did-finish-load', async () => {
+    setNoCalls(wc, cfg.wa.find(x => x.id === id)?.noCalls !== false);
     try {
       const old = await wc.executeJavaScript(`!!document.querySelector('a[href*="google.com/chrome"]') && /Chrome \\d+\\+/.test(document.body.innerText)`);
       if (old && healed++ < 2) waFresh(ses, wc);
     } catch {}
+  });
+  wc.on('console-message', (...a) => {
+    const msg = String(a[2] ?? a[0]?.message ?? ''); if (!msg.startsWith('PLL_CALL_DECLINED:')) return;
+    const who = msg.slice(18), acc = cfg.wa.find(x => x.id === id);
+    notifyWa(id, `WhatsApp call declined${cfg.wa.length > 1 ? ' · ' + (acc?.name || '') : ''}`, who ? `From ${who}` : 'A call was declined');
+    send('wa-call', { id, who, at: new Date().toISOString() });
   });
   editMenu(wc);
   wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
@@ -556,7 +583,7 @@ handle('update-now', () => {
   if (updateReady && updater) { quitting = true; updater.quitAndInstall(); } else checkUpdates(true);
 });
 // WhatsApp numbers
-handle('wa-list', () => cfg.wa.map(a => ({ ...a, unread: WA.get(a.id)?.unread || 0 })));
+handle('wa-list', () => cfg.wa.map(a => ({ ...a, noCalls: a.noCalls !== false, unread: WA.get(a.id)?.unread || 0 })));
 handle('wa-add', (_e, name) => { const id = 'wa' + Date.now().toString(36); cfg.wa.push({ id, name: String(name || 'WhatsApp').slice(0, 40) }); saveCfg(); waView(id); return id; });
 handle('wa-rename', (_e, id, name) => { const a = cfg.wa.find(x => x.id === id); if (a) { a.name = String(name || a.name).slice(0, 40); saveCfg(); } });
 handle('wa-remove', async (_e, id) => {
@@ -566,6 +593,7 @@ handle('wa-remove', async (_e, id) => {
   await session.fromPartition('persist:wa-' + id).clearStorageData().catch(() => {});   // signs that number out of this computer
   send('wa-unread', { id, n: 0, total: waTotal() }); updateTray();
 });
+handle('wa-calls', (_e, id, on) => { const a = cfg.wa.find(x => x.id === id); if (!a) return false; a.noCalls = !!on; saveCfg(); setNoCalls(WA.get(id)?.view.webContents, !!on); return a.noCalls; });
 handle('wa-show', (_e, id, rect) => waShow(id, rect));
 handle('wa-bounds', (_e, rect) => { waRect = rect; layoutWa(); });
 handle('wa-hide', () => { waHide(); sideHide(); });
