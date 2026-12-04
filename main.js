@@ -35,7 +35,7 @@ const argUrl = (process.argv.find(a => a.startsWith('--url=')) || '').slice(6);
 const appUrl = () => argUrl || (cfg.url && cfg.url !== OLD_URL ? cfg.url : DEFAULT_URL);   // the old test address moves to the office domain
 const appOrigin = () => { try { return new URL(appUrl()).origin; } catch { return new URL(DEFAULT_URL).origin; } };
 const isApp = u => { try { return new URL(u).origin === appOrigin(); } catch { return false; } };
-// Sign-in pages of Google, Zoho etc. refuse embedded apps: they open in the normal browser (the connection is saved on the server).
+// Sign-in pages of Google etc. refuse embedded apps: they open in the normal browser (the connection is saved on the server).
 const isWa = u => /^https:\/\/(web\.)?whatsapp\.com\//.test(u) || /^https:\/\/wa\.me\//.test(u) || /^https:\/\/api\.whatsapp\.com\//.test(u);
 
 let win = null, tray = null, quitting = false, offline = false;

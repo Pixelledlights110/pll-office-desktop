@@ -18,7 +18,7 @@ What the app adds on top of the browser:
 | Updates | The app checks GitHub Releases every 4 hours, downloads in the background and installs when it is quit. |
 | Keys | F5 reload · Ctrl + / Ctrl − zoom · Ctrl 0 normal · F11 full screen |
 
-Sign-in pages of Google and Zoho (Connections → Allow) open in the normal browser: they do not allow apps. The
+Sign-in pages of Google (Connections → Allow) open in the normal browser: they do not allow apps. The
 connection is saved on the server, so it works in the app too.
 
 ## Build the EXE (GitHub, nothing to install on your PC)
