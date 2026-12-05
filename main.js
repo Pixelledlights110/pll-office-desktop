@@ -15,6 +15,11 @@ const OLD_URL = 'https://pll-office-test.pixelledlights.workers.dev/';
 const ICON = path.join(__dirname, 'build', 'icon.png');
 const TRAY_ICON = path.join(__dirname, 'build', 'tray.png');
 const WA_URL = 'https://web.whatsapp.com/';
+// 1.6.0: besides WhatsApp numbers, any website can sit on the My WhatsApp bar (AiSensy, a courier panel…) with its own sign-in
+const waAcc = id => cfg.wa.find(x => x.id === id);
+const isSite = id => !!waAcc(id)?.url;
+const homeOf = id => waAcc(id)?.url || WA_URL;
+const waOnly = () => cfg.wa.filter(a => !a.url);
 
 // ---------- speed ----------
 app.commandLine.appendSwitch('disable-renderer-backgrounding');      // timers and chat reminders keep running in the tray
@@ -208,7 +213,7 @@ function asChrome(wc) {
     wc.debugger.sendCommand('Emulation.setUserAgentOverride', { userAgent: chromeUA(), acceptLanguage: 'en-IN,en', platform: 'Win32', userAgentMetadata: UA_META }).catch(() => {}); } catch { /* the UA text alone still applies */ }
 }
 // the "update Chrome" page can stay saved by WhatsApp's own offline cache: clear only that cache (the sign-in stays) and load again
-async function waFresh(ses, wc) { try { await ses.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] }); await ses.clearCache(); } catch {} if (!wc.isDestroyed()) wc.loadURL(WA_URL); }
+async function waFresh(ses, wc, id) { if (id && isSite(id)) { if (!wc.isDestroyed()) wc.loadURL(homeOf(id)); return; } try { await ses.clearStorageData({ storages: ['serviceworkers', 'cachestorage'] }); await ses.clearCache(); } catch {} if (!wc.isDestroyed()) wc.loadURL(WA_URL); }
 // 1.5.0 (owner, 3 Dec 2026): a WhatsApp call to a number in the app is declined at once (switch per number: "Decline calls",
 // on by default). WhatsApp's call screen has a Decline button; it is pressed as soon as it shows. Nothing is sent to the caller.
 const NO_CALLS_JS = `(() => {
@@ -241,6 +246,7 @@ function waView(id) {
   asChrome(wc);
   let healed = 0;
   wc.on('did-finish-load', async () => {
+    if (isSite(id)) return;
     setNoCalls(wc, cfg.wa.find(x => x.id === id)?.noCalls !== false);
     try {
       const old = await wc.executeJavaScript(`!!document.querySelector('a[href*="google.com/chrome"]') && /Chrome \\d+\\+/.test(document.body.innerText)`);
@@ -254,10 +260,14 @@ function waView(id) {
     send('wa-call', { id, who, at: new Date().toISOString() });
   });
   editMenu(wc);
-  wc.setWindowOpenHandler(({ url }) => { if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' }; });
-  wc.on('will-navigate', (e, url) => { if (!url.startsWith(WA_URL)) { e.preventDefault(); shell.openExternal(url); } });
+  wc.setWindowOpenHandler(({ url }) => {
+    // a website: its sign-in pop-ups (Google…) open in a small window with the same sign-in store; WhatsApp: links go to the browser
+    if (isSite(id) && /^https?:/.test(url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, parent: win, autoHideMenuBar: true, webPreferences: { session: ses, contextIsolation: true, sandbox: true } } };
+    if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' };
+  });
+  wc.on('will-navigate', (e, url) => { if (isSite(id) ? !/^https?:/.test(url) : !url.startsWith(WA_URL)) { e.preventDefault(); shell.openExternal(url); } });
   wc.on('page-title-updated', (_e, title) => {
-    if (!win || win.isDestroyed() || wc.isDestroyed()) return;   // 1.4.1: the window was closed (crash "Object has been destroyed")
+    if (!win || win.isDestroyed() || wc.isDestroyed() || isSite(id)) return;   // 1.4.1: the window was closed (crash "Object has been destroyed")
     const n = Number((title.match(/^\((\d+)\)/) || [])[1] || 0), w = WA.get(id);
     if (w && w.unread !== n) {
       const more = n > w.unread; w.unread = n; send('wa-unread', { id, n, total: waTotal() });
@@ -270,9 +280,9 @@ function waView(id) {
       updateTray();
     }
   });
-  wc.on('did-fail-load', (_e, code, _d, _u, isMain) => { if (isMain && code !== -3) setTimeout(() => !wc.isDestroyed() && wc.loadURL(WA_URL), 15000); });
+  wc.on('did-fail-load', (_e, code, _d, _u, isMain) => { if (isMain && code !== -3) setTimeout(() => !wc.isDestroyed() && wc.loadURL(homeOf(id)), 15000); });
   // once per number after this update: drop WhatsApp's saved offline page from the older app version
-  waFresh(ses, wc);   // every start: drop WhatsApp's saved offline page (the sign-in stays), then load
+  waFresh(ses, wc, id);   // every start: drop WhatsApp's saved offline page (the sign-in stays), then load
   WA.set(id, { view, unread: 0 });
   return view;
 }
@@ -299,7 +309,7 @@ function openWaFromLink(url) {
     const u = new URL(url), phone = (u.hostname === 'wa.me' ? u.pathname.slice(1) : u.searchParams.get('phone') || '').replace(/\D/g, ''), text = u.searchParams.get('text') || '';
     if (phone) target = `${WA_URL}send?phone=${phone}${text ? '&text=' + encodeURIComponent(text) : ''}`;
   } catch {}
-  const id = waShown || cfg.wa[0]?.id; if (!id) return;
+  const id = (waShown && !isSite(waShown) ? waShown : null) || waOnly()[0]?.id; if (!id) return;
   waView(id).webContents.loadURL(target);
   showWin(); send('go', 'whatsapp', id);
 }
@@ -584,7 +594,11 @@ handle('update-now', () => {
 });
 // WhatsApp numbers
 handle('wa-list', () => cfg.wa.map(a => ({ ...a, noCalls: a.noCalls !== false, unread: WA.get(a.id)?.unread || 0 })));
-handle('wa-add', (_e, name) => { const id = 'wa' + Date.now().toString(36); cfg.wa.push({ id, name: String(name || 'WhatsApp').slice(0, 40) }); saveCfg(); waView(id); return id; });
+handle('wa-add', (_e, name, url) => {
+  let site = '';
+  if (url) { try { const u = new URL(/^https?:\/\//i.test(String(url).trim()) ? String(url).trim() : 'https://' + String(url).trim()); if (!/^https?:$/.test(u.protocol)) throw 0; site = u.href; } catch { throw new Error('That is not a web address'); } }
+  const id = 'wa' + Date.now().toString(36); cfg.wa.push({ id, name: String(name || (site ? new URL(site).hostname : 'WhatsApp')).slice(0, 40), ...(site ? { url: site } : {}) }); saveCfg(); waView(id); return id;
+});
 handle('wa-rename', (_e, id, name) => { const a = cfg.wa.find(x => x.id === id); if (a) { a.name = String(name || a.name).slice(0, 40); saveCfg(); } });
 handle('wa-remove', async (_e, id) => {
   const w = WA.get(id);
@@ -601,7 +615,7 @@ handle('side-show', (_e, rect, url) => sideShow(rect, url ? String(url).slice(0,
 handle('side-bounds', (_e, rect) => { sideRect = rect; layoutSide(); });
 handle('side-hide', () => sideHide());
 handle('side-go', (_e, what) => { if (!side) return; const wc = side.webContents, h = wc.navigationHistory; if (what === 'back' && h.canGoBack()) h.goBack(); else if (what === 'fwd' && h.canGoForward()) h.goForward(); else if (what === 'reload') wc.reload(); else if (what === 'out') shell.openExternal(wc.getURL()); });
-handle('wa-reload', (_e, id) => { const w = WA.get(id); if (w) waFresh(w.view.webContents.session, w.view.webContents); });
+handle('wa-reload', (_e, id) => { const w = WA.get(id); if (w) waFresh(w.view.webContents.session, w.view.webContents, id); });
 handle('wa-open-chat', (_e, phone, text) => openWaFromLink(`https://wa.me/${String(phone || '').replace(/\D/g, '')}${text ? '?text=' + encodeURIComponent(text) : ''}`));
 handle('retry', () => win.loadURL(appUrl()));
 // seller screens: Windows and Mac leave this window out of screenshots and screen recordings

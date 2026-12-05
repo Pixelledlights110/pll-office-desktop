@@ -6,7 +6,7 @@ const inv = (ch, ...a) => ipcRenderer.invoke(ch, ...a);
 const on = (ch, fn) => { const h = (_e, ...a) => fn(...a); ipcRenderer.on(ch, h); return () => ipcRenderer.removeListener(ch, h); };
 
 contextBridge.exposeInMainWorld('pllDesktop', {
-  version: info.version, platform: info.platform, packaged: info.packaged,
+  version: info.version, sites: true, platform: info.platform, packaged: info.packaged,
   getConfig: () => inv('cfg-get'),
   setConfig: p => inv('cfg-set', p),
   printers: () => inv('printers'),
@@ -29,7 +29,7 @@ contextBridge.exposeInMainWorld('pllDesktop', {
   onUpdate: fn => on('update', fn),
   wa: {
     list: () => inv('wa-list'),
-    add: name => inv('wa-add', name),
+    add: (name, url) => inv('wa-add', name, url),   // url (1.6.0): a website instead of a WhatsApp number
     rename: (id, name) => inv('wa-rename', id, name),
     remove: id => inv('wa-remove', id),
     show: (id, rect) => inv('wa-show', id, rect),
