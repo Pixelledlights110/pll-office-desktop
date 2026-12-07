@@ -259,13 +259,14 @@ const SITE_DROP = `(() => {
     if (!hasFiles(e) || e.defaultPrevented) return; e.preventDefault();
     const files = [...e.dataTransfer.files]; if (files.length) give(files, 'drop');
   });
-  // a copied photo (or file) pasted with Ctrl+V: same as attaching it; pasted text is left alone
+  // a copied photo (or file) pasted with Ctrl+V: same as attaching it. Caught before the page's own text box, because
+  // AiSensy's message box takes the paste and drops the photo. Paste with any text in it is left to the page.
   addEventListener('paste', e => {
-    if (e.defaultPrevented || !e.clipboardData) return;
-    const files = [...e.clipboardData.files]; if (!files.length) return;
-    e.preventDefault();
+    const cd = e.clipboardData; if (!cd) return;
+    const files = [...cd.files]; if (!files.length || cd.getData('text/plain').trim()) return;
+    e.preventDefault(); e.stopImmediatePropagation();
     give(files.map((f, i) => f.name && f.name !== 'image.png' ? f : new File([f], 'photo-' + Date.now() + (i ? '-' + i : '') + '.' + ((f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')), { type: f.type })), 'paste');
-  });
+  }, true);
 })();`;
 function waView(id) {
   if (WA.has(id)) return WA.get(id).view;
