@@ -6,7 +6,7 @@
 //   - Bluetooth sticker printer chooser (remembers the last printer)
 //   - tray icon, start with Windows, Windows notifications, taskbar badge and flash
 //   - automatic updates of the desktop app itself
-const { app, BrowserWindow, WebContentsView, ipcMain, Tray, Menu, nativeImage, shell, Notification, session, nativeTheme, screen, protocol, net } = require('electron');
+const { app, BrowserWindow, WebContentsView, ipcMain, Tray, Menu, nativeImage, shell, Notification, session, nativeTheme, screen, protocol, net, clipboard } = require('electron');
 const path = require('path');
 const fs = require('fs');
 
@@ -236,6 +236,32 @@ const NO_CALLS_JS = `(() => {
 const setNoCalls = (wc, on) => { if (wc && !wc.isDestroyed()) wc.executeJavaScript(`window.__pllNoCalls = ${on ? 'true' : 'false'}; ${NO_CALLS_JS}`).catch(() => {}); };
 // Websites on the My WhatsApp bar (AiSensy…): a file dropped on the page goes into the page's own file picker,
 // as if it was chosen with the attach button. Pages that take drops themselves keep doing that.
+// Ctrl+V on a website (AiSensy…): the app reads the clipboard itself, so a copied photo or a copied file is attached
+// whatever box the cursor is in (the page's own paste drops photos). Text on the clipboard: normal paste.
+const MIME = { png: 'image/png', jpg: 'image/jpeg', jpeg: 'image/jpeg', gif: 'image/gif', webp: 'image/webp', pdf: 'application/pdf',
+  mp4: 'video/mp4', mov: 'video/quicktime', mp3: 'audio/mpeg', ogg: 'audio/ogg', doc: 'application/msword',
+  docx: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document', xls: 'application/vnd.ms-excel',
+  xlsx: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', csv: 'text/csv', txt: 'text/plain', zip: 'application/zip' };
+function clipFiles() {
+  const paths = [];
+  try {
+    if (process.platform === 'win32') {
+      const w = clipboard.readBuffer('FileNameW').toString('ucs2').replace(/\0+$/, ''); if (w) paths.push(w);
+    } else if (process.platform === 'darwin') {
+      const u = clipboard.read('public.file-url'); if (u) paths.push(decodeURIComponent(u.replace(/^file:\/\//, '')));
+    }
+  } catch {}
+  const files = paths.filter(f => { try { return fs.statSync(f).isFile(); } catch { return false; } }).map(f => {
+    const ext = path.extname(f).slice(1).toLowerCase();
+    return { name: path.basename(f), type: MIME[ext] || 'application/octet-stream', b64: fs.readFileSync(f).toString('base64') };
+  });
+  if (files.length) return files;
+  const img = clipboard.readImage();
+  if (!img.isEmpty() && !clipboard.readText().trim()) return [{ name: 'photo-' + Date.now() + '.png', type: 'image/png', b64: img.toPNG().toString('base64') }];
+  return [];
+}
+function pasteFiles(wc) { const files = clipFiles(); if (!files.length) return false; wc.executeJavaScript('window.__pllGive && window.__pllGive(' + JSON.stringify(files) + ')').catch(() => {}); return true; }
+
 const SITE_DROP = `(() => {
   if (window.__pllDrop) return; window.__pllDrop = 1;
   const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
@@ -249,12 +275,15 @@ const SITE_DROP = `(() => {
   const give = (files, how) => {
     const ins = [...document.querySelectorAll('input[type=file]')].filter(i => !i.disabled);
     if (!ins.length) return tip('Click the attach button once, then ' + how + ' the file again');
-    const pick = ins.filter(i => fits(i, files[0])).pop() || ins[ins.length - 1];
+    // the box made for this kind of file wins (photo box for a photo), then a box that takes anything
+    const score = i => !fits(i, files[0]) ? 0 : (i.accept || '').trim() ? 2 : 1;
+    const pick = ins.reduce((b, i) => score(i) >= score(b) ? i : b, ins[0]);
     const dt = new DataTransfer(); (pick.multiple ? files : files.slice(0, 1)).forEach(f => dt.items.add(f));
     pick.files = dt.files;
     pick.dispatchEvent(new Event('input', { bubbles: true })); pick.dispatchEvent(new Event('change', { bubbles: true }));
     tip(files.length > 1 && !pick.multiple ? 'Added the first file (this box takes one at a time)' : 'File added');
   };
+  window.__pllGive = list => give(list.map(x => { const b = atob(x.b64), u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return new File([u], x.name, { type: x.type }); }), 'paste');
   addEventListener('drop', e => {
     if (!hasFiles(e) || e.defaultPrevented) return; e.preventDefault();
     const files = [...e.dataTransfer.files]; if (files.length) give(files, 'drop');
@@ -298,6 +327,10 @@ function waView(id) {
     // a website: its sign-in pop-ups (Google…) open in a small window with the same sign-in store; WhatsApp: links go to the browser
     if (isSite(id) && /^https?:/.test(url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, parent: win, autoHideMenuBar: true, webPreferences: { session: ses, contextIsolation: true, sandbox: true } } };
     if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' };
+  });
+  wc.on('before-input-event', (e, i) => {
+    if (!isSite(id) || i.type !== 'keyDown' || i.alt || i.shift || !(i.control || i.meta) || i.key.toLowerCase() !== 'v') return;
+    if (pasteFiles(wc)) e.preventDefault();
   });
   wc.on('will-navigate', (e, url) => {
     if (url.startsWith('file:')) return e.preventDefault();   // a file dropped where the page takes none: never open it outside
