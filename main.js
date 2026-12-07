@@ -234,6 +234,30 @@ const NO_CALLS_JS = `(() => {
   setInterval(look, 2000);
 })()`;
 const setNoCalls = (wc, on) => { if (wc && !wc.isDestroyed()) wc.executeJavaScript(`window.__pllNoCalls = ${on ? 'true' : 'false'}; ${NO_CALLS_JS}`).catch(() => {}); };
+// Websites on the My WhatsApp bar (AiSensy…): a file dropped on the page goes into the page's own file picker,
+// as if it was chosen with the attach button. Pages that take drops themselves keep doing that.
+const SITE_DROP = `(() => {
+  if (window.__pllDrop) return; window.__pllDrop = 1;
+  const hasFiles = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  const tip = t => { let d = document.getElementById('__pllTip'); if (!d) { d = document.createElement('div'); d.id = '__pllTip';
+    d.style.cssText = 'position:fixed;left:50%;bottom:24px;transform:translateX(-50%);z-index:2147483647;background:#111827;color:#fff;padding:10px 16px;border-radius:10px;font:600 14px system-ui;box-shadow:0 6px 24px rgba(0,0,0,.3)';
+    document.body.appendChild(d); } d.textContent = t; d.style.display = 'block'; clearTimeout(d._t); d._t = setTimeout(() => d.style.display = 'none', 3500); };
+  const fits = (i, f) => { const a = (i.accept || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean); if (!a.length) return true;
+    const t = (f.type || '').toLowerCase(), n = f.name.toLowerCase();
+    return a.some(x => x === t || (x.endsWith('/*') && t.startsWith(x.slice(0, -1))) || (x.startsWith('.') && n.endsWith(x))); };
+  addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
+  addEventListener('drop', e => {
+    if (!hasFiles(e) || e.defaultPrevented) return; e.preventDefault();
+    const files = [...e.dataTransfer.files]; if (!files.length) return;
+    const ins = [...document.querySelectorAll('input[type=file]')].filter(i => !i.disabled);
+    if (!ins.length) return tip('Click the attach button once, then drop the file again');
+    const pick = ins.filter(i => fits(i, files[0])).pop() || ins[ins.length - 1];
+    const dt = new DataTransfer(); (pick.multiple ? files : files.slice(0, 1)).forEach(f => dt.items.add(f));
+    pick.files = dt.files;
+    pick.dispatchEvent(new Event('input', { bubbles: true })); pick.dispatchEvent(new Event('change', { bubbles: true }));
+    tip(files.length > 1 && !pick.multiple ? 'Added the first file (this box takes one at a time)' : 'File added');
+  });
+})();`;
 function waView(id) {
   if (WA.has(id)) return WA.get(id).view;
   const ses = session.fromPartition('persist:wa-' + id);
@@ -246,7 +270,7 @@ function waView(id) {
   asChrome(wc);
   let healed = 0;
   wc.on('did-finish-load', async () => {
-    if (isSite(id)) return;
+    if (isSite(id)) { wc.executeJavaScript(SITE_DROP).catch(() => {}); return; }
     setNoCalls(wc, cfg.wa.find(x => x.id === id)?.noCalls !== false);
     try {
       const old = await wc.executeJavaScript(`!!document.querySelector('a[href*="google.com/chrome"]') && /Chrome \\d+\\+/.test(document.body.innerText)`);
@@ -265,7 +289,10 @@ function waView(id) {
     if (isSite(id) && /^https?:/.test(url)) return { action: 'allow', overrideBrowserWindowOptions: { width: 520, height: 720, parent: win, autoHideMenuBar: true, webPreferences: { session: ses, contextIsolation: true, sandbox: true } } };
     if (/^https?:/.test(url)) shell.openExternal(url); return { action: 'deny' };
   });
-  wc.on('will-navigate', (e, url) => { if (isSite(id) ? !/^https?:/.test(url) : !url.startsWith(WA_URL)) { e.preventDefault(); shell.openExternal(url); } });
+  wc.on('will-navigate', (e, url) => {
+    if (url.startsWith('file:')) return e.preventDefault();   // a file dropped where the page takes none: never open it outside
+    if (isSite(id) ? !/^https?:/.test(url) : !url.startsWith(WA_URL)) { e.preventDefault(); shell.openExternal(url); }
+  });
   wc.on('page-title-updated', (_e, title) => {
     if (!win || win.isDestroyed() || wc.isDestroyed() || isSite(id)) return;   // 1.4.1: the window was closed (crash "Object has been destroyed")
     const n = Number((title.match(/^\((\d+)\)/) || [])[1] || 0), w = WA.get(id);
