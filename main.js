@@ -246,16 +246,25 @@ const SITE_DROP = `(() => {
     const t = (f.type || '').toLowerCase(), n = f.name.toLowerCase();
     return a.some(x => x === t || (x.endsWith('/*') && t.startsWith(x.slice(0, -1))) || (x.startsWith('.') && n.endsWith(x))); };
   addEventListener('dragover', e => { if (hasFiles(e)) e.preventDefault(); });
-  addEventListener('drop', e => {
-    if (!hasFiles(e) || e.defaultPrevented) return; e.preventDefault();
-    const files = [...e.dataTransfer.files]; if (!files.length) return;
+  const give = (files, how) => {
     const ins = [...document.querySelectorAll('input[type=file]')].filter(i => !i.disabled);
-    if (!ins.length) return tip('Click the attach button once, then drop the file again');
+    if (!ins.length) return tip('Click the attach button once, then ' + how + ' the file again');
     const pick = ins.filter(i => fits(i, files[0])).pop() || ins[ins.length - 1];
     const dt = new DataTransfer(); (pick.multiple ? files : files.slice(0, 1)).forEach(f => dt.items.add(f));
     pick.files = dt.files;
     pick.dispatchEvent(new Event('input', { bubbles: true })); pick.dispatchEvent(new Event('change', { bubbles: true }));
     tip(files.length > 1 && !pick.multiple ? 'Added the first file (this box takes one at a time)' : 'File added');
+  };
+  addEventListener('drop', e => {
+    if (!hasFiles(e) || e.defaultPrevented) return; e.preventDefault();
+    const files = [...e.dataTransfer.files]; if (files.length) give(files, 'drop');
+  });
+  // a copied photo (or file) pasted with Ctrl+V: same as attaching it; pasted text is left alone
+  addEventListener('paste', e => {
+    if (e.defaultPrevented || !e.clipboardData) return;
+    const files = [...e.clipboardData.files]; if (!files.length) return;
+    e.preventDefault();
+    give(files.map((f, i) => f.name && f.name !== 'image.png' ? f : new File([f], 'photo-' + Date.now() + (i ? '-' + i : '') + '.' + ((f.type.split('/')[1] || 'png').replace('jpeg', 'jpg')), { type: f.type })), 'paste');
   });
 })();`;
 function waView(id) {
