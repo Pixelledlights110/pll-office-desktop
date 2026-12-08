@@ -702,7 +702,18 @@ app.whenReady().then(() => {
   session.defaultSession.setPermissionRequestHandler((wc, perm, okFn) => okFn(isApp(wc.getURL()) && PERMS.includes(perm)));
   // checks: Bluetooth for PLL Office only; everything else as Electron's default (allowed), so WhatsApp and the side panel work as before
   session.defaultSession.setPermissionCheckHandler((wc, perm, origin) => perm === 'bluetooth' ? isApp(origin || wc?.getURL() || '') : true);
-  session.defaultSession.setBluetoothPairingHandler(btPairing);   // Windows: printers that ask for pairing connect
+  session.defaultSession.setBluetoothPairingHandler(btPairing);
+  // Downloads from PLL Office (Download PDF, Excel, CSV) go straight into the Downloads folder, no Save window (8 Dec 2026)
+  session.defaultSession.on('will-download', (_e, item) => {
+    try {
+      const dir = app.getPath('downloads'), base = (item.getFilename() || 'download').replace(/[\\/:*?"<>|]+/g, '_');
+      const ext = path.extname(base), stem = base.slice(0, base.length - ext.length);
+      let file = path.join(dir, base), n = 1;
+      while (fs.existsSync(file)) file = path.join(dir, `${stem} (${n++})${ext}`);
+      item.setSavePath(file);
+      item.once('done', (_ev, state) => { if (state === 'completed') { send('download-done', { file, name: path.basename(file) }); try { new Notification({ title: 'Downloaded', body: path.basename(file) + ' is in Downloads' }).show(); } catch {} } });
+    } catch { /* the Save window shows as before */ }
+  });   // Windows: printers that ask for pairing connect
   uiServe();
   createWindow();
   createTray();
