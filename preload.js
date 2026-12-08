@@ -41,6 +41,10 @@ contextBridge.exposeInMainWorld('pllDesktop', {
     setCalls: (id, decline) => inv('wa-calls', id, decline),   // 1.5.0: decline WhatsApp calls on this number
     onCall: fn => on('wa-call', fn),
   },
+  sound: {                                          // keep the computer's volume at Admin's level (0 = off)
+    hold: level => inv('sound-hold', level),
+    onFix: fn => on('sound-fixed', fn),
+  },
   side: {
     show: (rect, url) => inv('side-show', rect, url),
     bounds: rect => inv('side-bounds', rect),

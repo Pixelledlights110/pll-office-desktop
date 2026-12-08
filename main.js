@@ -711,3 +711,53 @@ app.whenReady().then(() => {
   setInterval(() => checkUpdates(false), 3600e3);                       // every hour
   setInterval(() => { if (updateReady) send('update', { ready: true, version: updateVer }); }, 30 * 60e3);   // remind until restarted
 });
+
+// ---------------- sound guard (8 Dec 2026, owner: staff must not turn the computer's sound down or mute it) ----------------
+// PLL Office asks for a level (Admin's staff volume, 0 = off). Every 15 seconds the app reads the system volume; if it is
+// muted or lower than the level, it puts it back and tells the page (which tells the owner). Physical speaker knobs and
+// unplugged speakers are outside the computer and cannot be controlled.
+const SG = { level: 0, t: null, busy: false };
+const WIN_VOL = `
+$ErrorActionPreference = 'Stop'
+Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices;
+[Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IAudioEndpointVolume { int f(); int g(); int h(); int i(); int SetMasterVolumeLevelScalar(float fLevel, Guid pguidEventContext); int j(); int GetMasterVolumeLevelScalar(out float pfLevel); int k(); int l(); int m(); int n(); int SetMute([MarshalAs(UnmanagedType.Bool)] bool bMute, Guid pguidEventContext); int GetMute(out bool pbMute); }
+[Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDevice { int Activate(ref Guid id, int clsCtx, IntPtr activationParams, [MarshalAs(UnmanagedType.IUnknown)] out object aev); }
+[Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+interface IMMDeviceEnumerator { int f(); int GetDefaultAudioEndpoint(int dataFlow, int role, out IMMDevice endpoint); }
+[ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorComObject { }
+public class PllVol {
+  static IAudioEndpointVolume V() { var e = new MMDeviceEnumeratorComObject() as IMMDeviceEnumerator; IMMDevice d; e.GetDefaultAudioEndpoint(0, 1, out d); var id = typeof(IAudioEndpointVolume).GUID; object o; d.Activate(ref id, 23, IntPtr.Zero, out o); return o as IAudioEndpointVolume; }
+  public static string Hold(float want) { var v = V(); float lv; bool m; v.GetMasterVolumeLevelScalar(out lv); v.GetMute(out m); int was = (int)Math.Round(lv * 100); bool fix = false;
+    if (m) { v.SetMute(false, Guid.Empty); fix = true; } if (lv + 0.005f < want) { v.SetMasterVolumeLevelScalar(want, Guid.Empty); fix = true; }
+    return (fix ? "1" : "0") + "," + was + "," + (m ? "1" : "0"); }
+}
+'@
+[PllVol]::Hold(LEVEL)`;
+function sgRun(level) {
+  return new Promise(res => {
+    const cp = require('child_process');
+    if (process.platform === 'win32') {
+      const ps = WIN_VOL.replace('LEVEL', (level / 100).toFixed(2));
+      cp.execFile('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-Command', ps], { windowsHide: true, timeout: 20000 }, (e, out) => {
+        if (e) return res(null); const [f, was, m] = String(out).trim().split(/\r?\n/).pop().split(','); res({ fixed: f === '1', was: Number(was), muted: m === '1' }); });
+    } else if (process.platform === 'darwin') {
+      cp.execFile('/usr/bin/osascript', ['-e', 'set s to get volume settings', '-e', 'return (output volume of s as text) & "," & (output muted of s as text)'], { timeout: 10000 }, (e, out) => {
+        if (e) return res(null); const [v, m] = String(out).trim().split(','); const was = Number(v), muted = m === 'true', fix = muted || was < level;
+        if (!fix) return res({ fixed: false, was, muted });
+        cp.execFile('/usr/bin/osascript', ['-e', `set volume output volume ${Math.max(was, level)} without output muted`], { timeout: 10000 }, () => res({ fixed: true, was, muted })); });
+    } else res(null);
+  });
+}
+async function sgTick() {
+  if (!SG.level || SG.busy) return; SG.busy = true;
+  try { const r = await sgRun(SG.level); if (r?.fixed) send('sound-fixed', { was: r.was, muted: r.muted }); } finally { SG.busy = false; }
+}
+handle('sound-hold', (_e, level) => {
+  SG.level = Math.max(0, Math.min(100, Math.round(Number(level) || 0)));
+  clearInterval(SG.t); SG.t = null;
+  if (SG.level) { SG.t = setInterval(sgTick, 15000); sgTick(); }
+  return { ok: true, level: SG.level, platform: process.platform };
+});
