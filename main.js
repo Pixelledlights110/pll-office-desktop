@@ -706,12 +706,13 @@ app.whenReady().then(() => {
   // Downloads from PLL Office (Download PDF, Excel, CSV) go straight into the Downloads folder, no Save window (8 Dec 2026)
   session.defaultSession.on('will-download', (_e, item) => {
     try {
-      const dir = app.getPath('downloads'), base = (item.getFilename() || 'download').replace(/[\\/:*?"<>|]+/g, '_');
+      // one folder for everything (owner, 8 Dec 2026): the bills folder when it is set, else Downloads
+      const dir = (cfg.billDir && fs.existsSync(cfg.billDir)) ? cfg.billDir : app.getPath('downloads'), base = (item.getFilename() || 'download').replace(/[\\/:*?"<>|]+/g, '_');
       const ext = path.extname(base), stem = base.slice(0, base.length - ext.length);
       let file = path.join(dir, base), n = 1;
       while (fs.existsSync(file)) file = path.join(dir, `${stem} (${n++})${ext}`);
       item.setSavePath(file);
-      item.once('done', (_ev, state) => { if (state === 'completed') { send('download-done', { file, name: path.basename(file) }); try { new Notification({ title: 'Downloaded', body: path.basename(file) + ' is in Downloads' }).show(); } catch {} } });
+      item.once('done', (_ev, state) => { if (state === 'completed') { send('download-done', { file, name: path.basename(file) }); try { new Notification({ title: 'Downloaded', body: path.basename(file) + ' is saved in ' + path.basename(dir) }).show(); } catch {} } });
     } catch { /* the Save window shows as before */ }
   });   // Windows: printers that ask for pairing connect
   uiServe();
